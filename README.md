@@ -11,7 +11,7 @@ It ships as a single static Go binary with an embedded React SPA and a WAL-mode 
 - **4-Tier Fault-Isolated Collector:** Polls independently across `fast` (`10s`), `medium` (`30s`), `slow` (`60s`), and `rare` (`300s`) tiers with graceful degradation when optional services are unavailable.
 - **Persistent History & Rollups:** Stores telemetry in pure-Go SQLite (`modernc.org/sqlite`, WAL mode) with automatic `5m` and `1h` traffic rollups, configurable retention pruning, and deduplicated event logs that survive router reboots.
 - **Real-Time Dark-First UI:** Six views (**Overview**, **Internet & DSL**, **Network & Mesh**, **Wi-Fi**, **System & Logs**, **Telephony & Smart Home**) with live Server-Sent Events (`/api/stream`), global time-range selection (`1h`–`90d`), light/dark theme toggle, and responsive mobile drawer.
-- **Hardened Single Container:** Multi-stage `gcr.io/distroless/static-debian12:nonroot` image (`65532:65532`), read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges:true`, and built-in `-healthcheck` flag.
+- **Hardened Single Container:** Multi-stage `gcr.io/distroless/static-debian13:nonroot` image (`65532:65532`), read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges:true`, and built-in `-healthcheck` flag.
 
 ## Supported Topologies
 
@@ -68,11 +68,11 @@ Server-Sent Events on `GET /api/stream` require response buffering to be disable
 
 | Layer | Technology |
 | --- | --- |
-| Backend | Go 1.24, static `CGO_ENABLED=0` binary with `//go:embed all:dist` |
+| Backend | Go 1.27, static `CGO_ENABLED=0` binary with `//go:embed all:dist` |
 | Storage | SQLite via pure-Go `modernc.org/sqlite` (WAL mode, 12 tables) |
 | Protocols | TR-064 SOAP over HTTPS (`:49443`, Digest Auth), UPnP IGD/IGD2 (`:49000`), `login_sid.lua`, optional `ecoStat` |
-| Frontend | React 19, TypeScript (strict), Vite 6, Tailwind CSS v4, Apache ECharts 5, Lucide icons |
-| Container | Multi-stage `gcr.io/distroless/static-debian12:nonroot`, `linux/arm64` (optional `linux/amd64`) |
+| Frontend | React 19, TypeScript (strict), Vite 8, Tailwind CSS v4, Apache ECharts 6, Lucide icons |
+| Container | Multi-stage `gcr.io/distroless/static-debian13:nonroot`, `linux/arm64` (optional `linux/amd64`) |
 
 ## Local Development & Testing
 
@@ -95,15 +95,15 @@ cp -r web/dist/* internal/web/dist/
 
 ### Backend (Go via Docker)
 
-If Go 1.24 is not installed natively (for example on macOS), run checks inside the official Go container images:
+If Go 1.27 is not installed natively (for example on macOS), run checks inside the official Go container images:
 
 ```sh
 # Vet and unit tests (CGO-free)
-docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
+docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.27-alpine \
   sh -c "go vet ./... && go test ./..."
 
 # Race-enabled tests (requires gcc/CGO)
-docker run --rm -v "$PWD:/src" -w /src golang:1.24 \
+docker run --rm -v "$PWD:/src" -w /src golang:1.27 \
   go test -race -v ./...
 ```
 

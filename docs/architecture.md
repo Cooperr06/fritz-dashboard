@@ -46,10 +46,10 @@ flowchart LR
 
 ### Single Static Binary & Embedded Frontend
 
-- Built with **Go `1.24`** and `CGO_ENABLED=0` (`-trimpath -ldflags="-s -w"`).
+- Built with **Go `1.27`** and `CGO_ENABLED=0` (`-trimpath -ldflags="-s -w"`).
 - Embeds the compiled React/TypeScript/ECharts SPA directly into the binary via `//go:embed all:dist` inside `internal/web`.
 - `internal/web/dist/.gitkeep` remains tracked in Git so `go test ./...` and `go vet ./...` succeed even before a frontend build runs.
-- Packaged into `gcr.io/distroless/static-debian12:nonroot`, resulting in a minimal attack surface and roughly **25 MB RAM** typical footprint.
+- Packaged into `gcr.io/distroless/static-debian13:nonroot`, resulting in a minimal attack surface and roughly **25 MB RAM** typical footprint.
 
 ### Health Check & Graceful Shutdown
 

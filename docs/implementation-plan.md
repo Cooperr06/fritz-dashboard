@@ -9,7 +9,7 @@ Once the blueprint specifications (`docs/architecture.md`, `docs/fritzbox-api-sp
 | Track | Scope | Owned Paths | Depends On |
 | --- | --- | --- | --- |
 | **Track A — Go Backend** | Config loader, FRITZ!Box TR-064 / IGD / WebUI clients, read-only SOAP allowlist, SQLite schema/rollups/retention, 4-tier collector, auth/session middleware, REST & SSE HTTP server, unit/integration tests | `cmd/`, `internal/config/`, `internal/fritz/`, `internal/store/`, `internal/collector/`, `internal/auth/`, `internal/api/`, `internal/web/embed.go`, `go.mod`, `go.sum` | `docs/fritzbox-api-spec.md`, `docs/ui-spec.md`, `docs/deployment-interface.md` |
-| **Track B — React Frontend** | Vite 6 + React 19 + TS strict + Tailwind v4 + ECharts 5 + Lucide app shell, `LoginView`, theme toggle, SSE client, all 6 dashboard views, responsive drawer, empty/error states | `web/` | `docs/ui-spec.md` |
+| **Track B — React Frontend** | Vite 8 + React 19 + TS strict + Tailwind v4 + ECharts 6 + Lucide app shell, `LoginView`, theme toggle, SSE client, all 6 dashboard views, responsive drawer, empty/error states | `web/` | `docs/ui-spec.md` |
 | **Track C — Packaging & CI** | Multi-stage hardened `Dockerfile`, generic `docker-compose.yml`, `.env.example`, GitHub Actions CI (`ci.yml`), placeholder `internal/web/dist/.gitkeep` | `Dockerfile`, `docker-compose.yml`, `.env.example`, `.github/workflows/ci.yml`, `internal/web/dist/.gitkeep` | `docs/deployment-interface.md` |
 
 ### Coordination Order
@@ -104,15 +104,15 @@ cp -r web/dist/* internal/web/dist/
 
 ### 3. Backend Verification via Docker
 
-On workstations without a native Go toolchain (e.g., macOS), run Go tooling inside official Go 1.24 containers:
+On workstations without a native Go toolchain (e.g., macOS), run Go tooling inside official Go 1.27 containers:
 
 ```sh
 # Tidy modules, vet, and run CGO-free unit tests
-docker run --rm -v "$PWD:/src" -w /src golang:1.24-alpine \
+docker run --rm -v "$PWD:/src" -w /src golang:1.27-alpine \
   sh -c "go mod tidy && go vet ./... && CGO_ENABLED=0 go test -v ./..."
 
 # Run tests with the race detector (Debian image includes gcc for CGO -race)
-docker run --rm -v "$PWD:/src" -w /src golang:1.24 \
+docker run --rm -v "$PWD:/src" -w /src golang:1.27 \
   sh -c "go test -race -v ./..."
 ```
 
@@ -191,9 +191,9 @@ Create `.github/workflows/ci.yml` with two jobs:
 
 1. **`test` job (`ubuntu-24.04`):**
    - Check out repository.
-   - Set up **Node 22** (`npm ci && npx tsc --noEmit && npm run build` inside `web/`).
+   - Set up **Node 26** (`npm ci && npx tsc --noEmit && npm run build` inside `web/`).
    - Copy `web/dist/*` into `internal/web/dist/`.
-   - Set up **Go 1.24**.
+   - Set up **Go 1.27**.
    - Run `go vet ./...` and `go test -race -v ./...`.
 2. **`image` job (`ubuntu-24.04-arm`, depends on `test`):**
    - Runs on pushes to `main` (and optional version tags).

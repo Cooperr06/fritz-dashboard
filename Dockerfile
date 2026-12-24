@@ -1,5 +1,5 @@
 # Stage 1: Build the React/TypeScript/ECharts SPA
-FROM node:22-alpine AS frontend-builder
+FROM node:26-alpine AS frontend-builder
 
 WORKDIR /src/web
 
@@ -10,7 +10,7 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build the static Go binary with embedded SPA assets
-FROM golang:1.24-alpine AS go-builder
+FROM golang:1.27-alpine AS go-builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -30,7 +30,7 @@ RUN CGO_ENABLED=0 \
     go build -trimpath -ldflags="-s -w" -o /out/fritz-dashboard ./cmd/fritz-dashboard
 
 # Stage 3: Minimal non-root distroless runtime image
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 
 COPY --from=go-builder /out/fritz-dashboard /fritz-dashboard
 

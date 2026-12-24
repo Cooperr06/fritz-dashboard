@@ -8,9 +8,9 @@ This document defines the frontend architecture, visual design system, view-by-v
 | --- | --- | --- |
 | UI Framework | React 19 | Functional components and hooks; strict rendering boundaries around auth state |
 | Language | TypeScript (strict) | `strict: true`, `noUncheckedIndexedAccess: true` recommended |
-| Build Tool | Vite 6 | Builds static bundle into `web/dist/`, copied into `internal/web/dist/` for `go:embed` |
+| Build Tool | Vite 8 | Builds static bundle into `web/dist/`, copied into `internal/web/dist/` for `go:embed` |
 | Styling | Tailwind CSS v4 | CSS-first `@theme` tokens with dark-first surface variables and light-mode overrides |
-| Charting | Apache ECharts 5 | Time-series lines/areas, stacked QoS monitor, bar charts, dual-axis resource/DSL charts |
+| Charting | Apache ECharts 6 | Time-series lines/areas, stacked QoS monitor, bar charts, dual-axis resource/DSL charts |
 | Icons | Lucide (`lucide-react`) | Crisp monochrome iconography consistent across sidebar, badges, and tables |
 
 All frontend assets are bundled locally and served by the Go binary. No external CDNs, analytics scripts, or third-party fonts are required at runtime.

@@ -20,12 +20,12 @@
 - Available locally: `node` (`v25+`), `npm`, `docker`, and `gh`.
 - `go` is **not** installed natively on the workstation. Run Go commands via Docker:
   - Race-enabled tests (requires `gcc`/CGO):
-    `docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -v ./...`
+    `docker run --rm -v "$PWD:/src" -w /src golang:1.27 go test -race -v ./...`
   - Dependency tidying, static checks, non-race tests, and static binary builds (`CGO_ENABLED=0`):
-    `docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.24-alpine go mod tidy`
-    `docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.24-alpine go vet ./...`
-    `docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.24-alpine go test ./...`
-    `docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.24-alpine go build -trimpath -ldflags="-s -w" -o fritz-dashboard ./cmd/fritz-dashboard`
+    `docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.27-alpine go mod tidy`
+    `docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.27-alpine go vet ./...`
+    `docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.27-alpine go test ./...`
+    `docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.27-alpine go build -trimpath -ldflags="-s -w" -o fritz-dashboard ./cmd/fritz-dashboard`
 
 # Git Signing (macOS)
 

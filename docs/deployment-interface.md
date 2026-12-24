@@ -43,7 +43,7 @@ This document defines the public container deployment contract for `fritz-dashbo
 | Read-only rootfs | `read_only: true` |
 | Capabilities | `cap_drop: [ALL]` |
 | Privilege escalation | `security_opt: ["no-new-privileges:true"]` |
-| Runtime user | Non-root user (`65532:65532` on `distroless/static-debian12:nonroot`, or configured host-matched UID/GID with write access to `/data`) |
+| Runtime user | Non-root user (`65532:65532` on `distroless/static-debian13:nonroot`, or configured host-matched UID/GID with write access to `/data`) |
 | Persistent storage | Bind mount or volume at `/data` owned by the container's non-root UID/GID |
 | Ephemeral tempfs | `tmpfs: [/tmp]` |
 | Exposed port | `8080` (TCP) |
