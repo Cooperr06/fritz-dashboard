@@ -1,0 +1,19 @@
+fritz-dashboard
+Copyright (C) 2026 fritz-dashboard contributors
+
+SPDX-License-Identifier: AGPL-3.0-only
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, version 3 of the License.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License in LICENSE for more details.
+
+Attribution Notice (AGPL-3.0 Sections 4, 5(a), and 7(b)):
+Copies, redistributions, modified versions, and network-accessible deployments
+must preserve this copyright and author attribution notice referencing the
+fritz-dashboard contributors, carry prominent notices stating any modifications
+made, and make the complete corresponding source code available under AGPL-3.0.

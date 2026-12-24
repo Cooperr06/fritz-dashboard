@@ -128,4 +128,12 @@ See [`docs/implementation-plan.md`](docs/implementation-plan.md#4-production-doc
 
 ## License
 
-[MIT](LICENSE)
+Copyright (C) 2026 fritz-dashboard contributors
+
+Licensed under the **GNU Affero General Public License v3.0 (`AGPL-3.0-only`)** — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+You may use, modify, and redistribute this software under the terms of AGPL-3.0, provided that:
+
+- all copyright and author attribution notices referencing the **fritz-dashboard contributors** are preserved,
+- any modifications are prominently marked, and
+- modified or network-accessible (hosted/SaaS) versions make their complete corresponding source code available under AGPL-3.0.
