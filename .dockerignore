@@ -1,0 +1,30 @@
+# Version control & CI
+.git
+.github
+
+# Secrets & local environment files
+.env
+.env.*
+
+# Local runtime data & SQLite files
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Local build outputs & dependencies
+fritz-dashboard
+web/node_modules
+web/dist
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+
+# Documentation (not needed in build context)
+docs/
+*.md
+
+# OS, editors & logs
+.DS_Store
+.idea
+.vscode
+*.log

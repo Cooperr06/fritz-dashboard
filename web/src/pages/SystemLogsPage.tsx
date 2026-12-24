@@ -1,0 +1,565 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Cpu,
+  HardDrive,
+  Info,
+  ScrollText,
+  Search,
+  Server,
+} from 'lucide-react';
+import type { EChartsCoreOption } from 'echarts/core';
+import { api } from '../api/client';
+import type { StreamRevisions } from '../api/useEventStream';
+import type { LogCategory, LogsResponse, SystemResponse, TimeRange } from '../types/api';
+import {
+  formatBytes,
+  formatDuration,
+  formatRelativeTime,
+  formatShortTime,
+  formatTimestamp,
+} from '../utils/format';
+import type { ThemeMode } from '../utils/theme';
+import { chartThemeTokens, EChart } from '../components/EChart';
+import {
+  Card,
+  CardHeader,
+  EmptyState,
+  ErrorBanner,
+  PageSkeleton,
+  StatusPill,
+} from '../components/StateBlocks';
+
+interface SystemLogsPageProps {
+  range: TimeRange;
+  theme: ThemeMode;
+  revisions: StreamRevisions;
+}
+
+const LOG_CATEGORIES: Array<{ id: LogCategory; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'internet', label: 'Internet' },
+  { id: 'system', label: 'System' },
+  { id: 'wifi', label: 'Wi-Fi' },
+  { id: 'telephony', label: 'Telephony' },
+  { id: 'usb', label: 'USB' },
+];
+
+const PAGE_LIMIT = 50;
+
+function collectorTone(status: string): 'emerald' | 'amber' | 'rose' | 'slate' {
+  const s = status.toLowerCase();
+  if (s === 'ok' || s === 'healthy') return 'emerald';
+  if (s === 'degraded' || s === 'stale') return 'amber';
+  if (s === 'error' || s === 'failed') return 'rose';
+  return 'slate';
+}
+
+export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps) {
+  const [sys, setSys] = useState<SystemResponse | null>(null);
+  const [sysError, setSysError] = useState<string | null>(null);
+  const [loadingSys, setLoadingSys] = useState(true);
+
+  const [category, setCategory] = useState<LogCategory>('all');
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [offset, setOffset] = useState(0);
+  const [logs, setLogs] = useState<LogsResponse | null>(null);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [loadingLogs, setLoadingLogs] = useState(true);
+
+  // Debounce log search ~300ms
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(searchInput.trim());
+      setOffset(0);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const loadSystem = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const res = await api.system(range, signal);
+        setSys(res);
+        setSysError(null);
+      } catch (err) {
+        if (signal?.aborted) return;
+        setSysError(err instanceof Error ? err.message : 'Failed to load system diagnostics.');
+      } finally {
+        if (!signal?.aborted) setLoadingSys(false);
+      }
+    },
+    [range],
+  );
+
+  const loadLogs = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoadingLogs(true);
+      try {
+        const res = await api.logs(
+          { category, q: debouncedQuery, limit: PAGE_LIMIT, offset },
+          signal,
+        );
+        setLogs(res);
+        setLogsError(null);
+      } catch (err) {
+        if (signal?.aborted) return;
+        setLogsError(err instanceof Error ? err.message : 'Failed to load event logs.');
+      } finally {
+        if (!signal?.aborted) setLoadingLogs(false);
+      }
+    },
+    [category, debouncedQuery, offset],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadSystem(controller.signal);
+    return () => controller.abort();
+  }, [loadSystem, revisions.resources, revisions.device]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadLogs(controller.signal);
+    return () => controller.abort();
+  }, [loadLogs, revisions.logs]);
+
+  const resourceOption = useMemo<EChartsCoreOption>(() => {
+    const tokens = chartThemeTokens(theme);
+    const series = sys?.resources.series ?? [];
+    return {
+      grid: { top: 38, right: 54, bottom: 28, left: 52 },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: tokens.tooltipBg,
+        borderColor: tokens.tooltipBorder,
+        textStyle: { color: tokens.tooltipText, fontSize: 12 },
+      },
+      legend: { top: 0, textStyle: { color: tokens.muted, fontSize: 11 } },
+      xAxis: {
+        type: 'category',
+        boundaryGap: false,
+        data: series.map((p) => formatShortTime(p.ts, range)),
+        axisLine: { lineStyle: { color: tokens.axisLine } },
+        axisLabel: { color: tokens.muted, fontSize: 11 },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: '%',
+          min: 0,
+          max: 100,
+          nameTextStyle: { color: tokens.muted, fontSize: 11 },
+          axisLabel: { color: tokens.muted, fontSize: 11 },
+          splitLine: { lineStyle: { color: tokens.splitLine } },
+        },
+        {
+          type: 'value',
+          name: '°C',
+          nameTextStyle: { color: tokens.amber, fontSize: 11 },
+          axisLabel: { color: tokens.amber, fontSize: 11 },
+          splitLine: { show: false },
+        },
+      ],
+      series: [
+        {
+          name: 'CPU %',
+          type: 'line',
+          yAxisIndex: 0,
+          showSymbol: false,
+          lineStyle: { color: tokens.cyan, width: 2 },
+          itemStyle: { color: tokens.cyan },
+          areaStyle: { color: tokens.cyanSoft },
+          data: series.map((p) => p.cpu_percent),
+        },
+        {
+          name: 'RAM %',
+          type: 'line',
+          yAxisIndex: 0,
+          showSymbol: false,
+          lineStyle: { color: tokens.emerald, width: 2 },
+          itemStyle: { color: tokens.emerald },
+          data: series.map((p) => p.ram_percent),
+        },
+        {
+          name: 'Temp °C',
+          type: 'line',
+          yAxisIndex: 1,
+          showSymbol: false,
+          lineStyle: { color: tokens.amber, width: 1.8, type: 'dashed' },
+          itemStyle: { color: tokens.amber },
+          data: series.map((p) => p.temp_c),
+        },
+      ],
+    };
+  }, [sys?.resources.series, range, theme]);
+
+  if (loadingSys && !sys) {
+    return <PageSkeleton cards={2} charts={2} />;
+  }
+
+  const totalLogs = logs?.total ?? 0;
+  const currentStart = totalLogs === 0 ? 0 : offset + 1;
+  const currentEnd = Math.min(offset + PAGE_LIMIT, totalLogs);
+  const canPrev = offset > 0;
+  const canNext = offset + PAGE_LIMIT < totalLogs;
+
+  return (
+    <div className="space-y-6">
+      {sysError ? <ErrorBanner message={sysError} onRetry={() => void loadSystem()} /> : null}
+
+      {/* Device / Firmware & Time / Storage */}
+      {sys ? (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <Card>
+            <CardHeader
+              title="Device & Firmware"
+              subtitle="Hardware identity and FRITZ!OS release status"
+              icon={<Server className="h-4 w-4" />}
+              action={
+                sys.device.update_available ? (
+                  <StatusPill tone="amber" dot>
+                    Update available
+                  </StatusPill>
+                ) : (
+                  <StatusPill tone="emerald" dot>
+                    Up to date
+                  </StatusPill>
+                )
+              }
+            />
+            <dl className="grid grid-cols-2 gap-4 p-5 text-sm">
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">Model</dt>
+                <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                  {sys.device.model || 'FRITZ!Box'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">Hardware Revision</dt>
+                <dd className="mt-1 font-mono text-slate-900 tabular-nums dark:text-slate-100">
+                  {sys.device.hardware_rev || '—'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">FRITZ!OS Version</dt>
+                <dd className="mt-1 font-mono text-slate-900 tabular-nums dark:text-slate-100">
+                  {sys.device.fritz_os || '—'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">Uptime</dt>
+                <dd className="mt-1 font-mono text-slate-900 tabular-nums dark:text-slate-100">
+                  {formatDuration(sys.device.uptime_seconds)}
+                </dd>
+              </div>
+            </dl>
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="Time / NTP & USB / NAS Storage"
+              icon={<Clock className="h-4 w-4" />}
+              action={
+                <StatusPill tone={sys.storage.nas_enabled ? 'emerald' : 'slate'}>
+                  NAS {sys.storage.nas_enabled ? 'On' : 'Off'}
+                </StatusPill>
+              }
+            />
+            <div className="space-y-4 p-5 text-xs">
+              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <dt className="text-slate-500 dark:text-slate-400">Local Time</dt>
+                  <dd className="mt-0.5 font-mono text-slate-900 tabular-nums dark:text-slate-100">
+                    {formatTimestamp(sys.time.local_time, true)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500 dark:text-slate-400">Timezone</dt>
+                  <dd className="mt-0.5 font-mono text-slate-900 dark:text-slate-100">
+                    {sys.time.timezone || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500 dark:text-slate-400">NTP Server</dt>
+                  <dd className="mt-0.5 truncate font-mono text-slate-900 dark:text-slate-100">
+                    {sys.time.ntp_server || '—'}
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="border-t border-slate-200 pt-3 dark:border-slate-800">
+                <div className="mb-2 flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+                  <HardDrive className="h-3.5 w-3.5 text-slate-400" />
+                  Attached Storage
+                </div>
+                {sys.storage.devices.length === 0 ? (
+                  <p className="text-slate-500 dark:text-slate-400">
+                    No USB or NAS storage devices attached.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {sys.storage.devices.map((dev, idx) => {
+                      const hasCap =
+                        typeof dev.capacity_bytes === 'number' &&
+                        dev.capacity_bytes > 0 &&
+                        typeof dev.used_bytes === 'number';
+                      const usedPct = hasCap
+                        ? Math.min(100, Math.round(((dev.used_bytes ?? 0) / (dev.capacity_bytes ?? 1)) * 100))
+                        : 0;
+                      return (
+                        <div
+                          key={`${dev.name}-${idx}`}
+                          className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-800/40"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-slate-900 dark:text-slate-100">
+                              {dev.name}
+                            </span>
+                            <StatusPill tone="slate">{dev.status || dev.type}</StatusPill>
+                          </div>
+                          {hasCap ? (
+                            <div className="mt-2">
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                                <div
+                                  className="h-full rounded-full bg-cyan-500"
+                                  style={{ width: `${usedPct}%` }}
+                                />
+                              </div>
+                              <div className="mt-1 flex justify-between font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                                <span>{formatBytes(dev.used_bytes)} used</span>
+                                <span>{formatBytes(dev.capacity_bytes)} total</span>
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </Card>
+        </div>
+      ) : null}
+
+      {/* 4-tier Collector Health Matrix */}
+      {sys ? (
+        <Card>
+          <CardHeader
+            title="Collector Health Matrix"
+            subtitle="Status and latency of the 4-tier background polling engine"
+          />
+          {sys.collectors.length === 0 ? (
+            <EmptyState compact title="No collector status data reported yet" />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:bg-slate-800/70 dark:text-slate-400">
+                  <tr>
+                    <th className="px-5 py-2.5">Tier</th>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5">Interval</th>
+                    <th className="px-4 py-2.5">Last Run</th>
+                    <th className="px-4 py-2.5">Last OK</th>
+                    <th className="px-4 py-2.5">Duration</th>
+                    <th className="px-4 py-2.5">Errors</th>
+                    <th className="px-5 py-2.5">Last Error</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {sys.collectors.map((c) => (
+                    <tr key={c.tier} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-5 py-2.5 font-mono font-semibold uppercase text-slate-900 dark:text-slate-100">
+                        {c.tier}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <StatusPill tone={collectorTone(c.status)} dot>
+                          {c.status || 'pending'}
+                        </StatusPill>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono tabular-nums">{c.interval_seconds}s</td>
+                      <td
+                        className="px-4 py-2.5 font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400"
+                        title={formatTimestamp(c.last_run_ts, true)}
+                      >
+                        {formatRelativeTime(c.last_run_ts)}
+                      </td>
+                      <td
+                        className="px-4 py-2.5 font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400"
+                        title={formatTimestamp(c.last_ok_ts, true)}
+                      >
+                        {formatRelativeTime(c.last_ok_ts)}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono tabular-nums">{c.duration_ms} ms</td>
+                      <td
+                        className={`px-4 py-2.5 font-mono tabular-nums ${
+                          c.consecutive_errors > 0
+                            ? 'font-semibold text-rose-600 dark:text-rose-400'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {c.consecutive_errors}
+                      </td>
+                      <td
+                        className="max-w-xs truncate px-5 py-2.5 text-slate-500 dark:text-slate-400"
+                        title={c.last_error || undefined}
+                      >
+                        {c.last_error || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      ) : null}
+
+      {/* Dual-axis CPU / RAM / Temperature Chart */}
+      {sys ? (
+        <Card>
+          <CardHeader
+            title="Box CPU / RAM / Temperature"
+            subtitle={`Optional ecoStat telemetry (${range})`}
+            icon={<Cpu className="h-4 w-4" />}
+          />
+          <div className="p-4">
+            {!sys.resources.available ? (
+              <div className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/40">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                <div className="text-xs text-slate-600 dark:text-slate-400">
+                  WebUI energy/resource metrics (<code>ecoStat</code>) are disabled or not exposed
+                  by this FRITZ!Box model. Enable <code>FRITZ_ENABLE_WEBUI_METRICS</code> if
+                  supported by your router.
+                </div>
+              </div>
+            ) : sys.resources.series.length === 0 ? (
+              <EmptyState compact title="No resource samples collected in selected range" />
+            ) : (
+              <EChart option={resourceOption} height={260} />
+            )}
+          </div>
+        </Card>
+      ) : null}
+
+      {/* Persistent Reboot-Surviving Event Log */}
+      <Card>
+        <CardHeader
+          title="Persistent Event Log"
+          subtitle="Deduplicated FRITZ!Box events stored across router restarts"
+          icon={<ScrollText className="h-4 w-4" />}
+          action={
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Search messages…"
+                className="w-52 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none sm:w-64 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+          }
+        />
+
+        {/* Category tabs */}
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+          {LOG_CATEGORIES.map((tab) => {
+            const active = category === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setCategory(tab.id);
+                  setOffset(0);
+                }}
+                className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  active
+                    ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {logsError ? (
+          <div className="p-4">
+            <ErrorBanner message={logsError} onRetry={() => void loadLogs()} />
+          </div>
+        ) : loadingLogs && !logs ? (
+          <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+            Loading event logs…
+          </div>
+        ) : !logs || logs.entries.length === 0 ? (
+          <EmptyState compact title="No log entries match your filter" />
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:bg-slate-800/70 dark:text-slate-400">
+                  <tr>
+                    <th className="px-5 py-2.5 whitespace-nowrap">Timestamp</th>
+                    <th className="px-4 py-2.5">Category</th>
+                    <th className="px-5 py-2.5">Message</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {logs.entries.map((entry) => (
+                    <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="px-5 py-2.5 font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400">
+                        {formatTimestamp(entry.ts, true)}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <StatusPill tone="slate" className="uppercase">
+                          {entry.category}
+                        </StatusPill>
+                      </td>
+                      <td className="px-5 py-2.5 text-slate-900 dark:text-slate-100">
+                        {entry.message}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination footer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              <span className="tabular-nums">
+                Showing {currentStart}–{currentEnd} of {totalLogs}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!canPrev}
+                  onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={!canNext}
+                  onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  Next
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </Card>
+    </div>
+  );
+}

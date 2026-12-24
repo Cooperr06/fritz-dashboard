@@ -1,0 +1,24 @@
+services:
+  fritz-dashboard:
+    image: ghcr.io/<owner>/fritz-dashboard:latest
+    container_name: fritz-dashboard
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/data
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["/fritz-dashboard", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

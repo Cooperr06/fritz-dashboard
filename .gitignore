@@ -1,0 +1,19 @@
+# Local data and secrets
+.env
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Build outputs
+/fritz-dashboard
+/web/node_modules/
+/web/dist/
+/internal/web/dist/*
+!/internal/web/dist/.gitkeep
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+*.log
