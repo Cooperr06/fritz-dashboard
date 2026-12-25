@@ -46,7 +46,7 @@ The dashboard uses a **dark-first network operations console** aesthetic enginee
 
 - **Desktop (`>= 1024px`):** Fixed left sidebar (`240px`) + sticky top bar + scrollable main content area (`max-w-[1600px]`, generous padding).
 - **Tablet & Mobile (`< 1024px`):** Collapsible slide-over sidebar drawer triggered by a hamburger icon in the top bar, with translucent backdrop, Escape-key close, and auto-close on navigation.
-- **Data Tables:** Horizontal scroll wrapper (`overflow-x-auto`) with sticky header row on dense tables.
+- **Data Tables:** Universal sortable and searchable `DataTable` component featuring debounced/instant search filtering, column sorting indicators, horizontal scroll wrapper (`overflow-x-auto`), sticky header row on dense tables, and consistent `tabular-nums` alignment.
 - **States:** Every view and panel explicitly renders:
   - Loading skeleton (subtle slate shimmer, no layout jump)
   - Empty state (icon + concise explanation, e.g., when DECT/Smart Home/DSL is absent)
@@ -83,14 +83,15 @@ Displayed once `GET /api/auth/me` or `POST /api/auth/login` succeeds.
 
 ### Sidebar Navigation
 
-Six primary routes (client-side SPA routing with fallback to `/`):
+Seven primary routes (client-side SPA routing with fallback to `/`), plus the device drill-down route:
 
 1. **Overview** (`/`) — `LayoutDashboard` icon
 2. **Internet & DSL** (`/internet`) — `Globe` icon
 3. **Network & Mesh** (`/network`) — `Network` icon
-4. **Wi-Fi** (`/wifi`) — `Wifi` icon
-5. **System & Logs** (`/system`) — `Server` icon
-6. **Telephony & Smart Home** (`/telephony`) — `Phone` icon
+4. **Devices** (`/devices`) — `Laptop` icon (drill-down: **Device Details** at `/devices/<mac>`, alias `/network/device/<mac>`)
+5. **Wi-Fi** (`/wifi`) — `Wifi` icon
+6. **System & Logs** (`/system`) — `Server` icon
+7. **Telephony & Smart Home** (`/telephony`) — `Phone` icon
 
 ### Top Bar Controls
 
@@ -101,6 +102,7 @@ Left to right:
 3. **Router Model + FRITZ!OS Badge** (e.g., `FRITZ!Box 7590 · OS 8.02`, subtle amber dot if firmware update is available)
 4. **Live SSE Indicator Pill:**
    - Connected: emerald pulsing dot + `Live`
+   - Paused (hidden tab after `15s` grace period, allowing collector idle polling at `60s`): slate dot + `Paused` (resumes automatically when tab becomes visible)
    - Reconnecting / disconnected: amber/rose dot + `Reconnecting` (automatic exponential backoff reconnect)
 5. **Global Time-Range Selector:** segmented control with `1h`, `6h`, `24h`, `7d`, `30d`, `90d`. Synced across all time-series views (`GET /api/*?range=...`).
 6. **Theme Toggle:** Sun/Moon button persisting choice to `localStorage`.
@@ -128,7 +130,8 @@ High-level operational snapshot powered by `GET /api/overview` plus live SSE `tr
 - **Connection Details Card:**
   - Current external IPv4 address, IPv6 address & delegated prefix, FRITZ!OS version with optional **Update available** badge, and router uptime.
 - **Recent Events & WAN Changes:**
-  - Condensed feed of the latest 5–10 event log entries and recent WAN IP / reconnect events with links to `/system` and `/internet`.
+  - Condensed feed of the latest 5–10 event log entries and recent WAN IP / reconnect events with contextual links to `/system` and `/internet`.
+- **Pervasive Contextual Links:** Hero cards and summaries link directly to their corresponding detail views (WAN status → `/internet`, active client breakdown → `/devices` & `/network`, Wi-Fi bands → `/wifi`, system health/logs → `/system`).
 
 ### 2. `InternetDslPage` (`/internet`)
 
@@ -150,11 +153,11 @@ Deep WAN, throughput, DSL line diagnostics, and addressing view powered by `GET 
   - IPv4 address, gateway, DNS servers (primary/secondary).
   - IPv6 address, prefix, IPv6 DNS servers, and **IPv6 Firewall** status badge.
   - DDNS status / provider / hostname (if configured) and **MyFRITZ!** status.
-- **Read-Only IPv4 Port Mappings Table:**
-  - Lists active and inactive mappings: Enabled badge, Description, Protocol (`TCP`/`UDP`), External Port(s), Internal Host/IP, Internal Port(s), Lease Duration.
+- **Read-Only IPv4 Port Mappings Table (`DataTable`):**
+  - Sortable, searchable table listing active and inactive mappings: Enabled badge, Description, Protocol (`TCP`/`UDP`), External Port(s), Internal Host/IP (contextual link to `/devices` / device detail when matched), Internal Port(s), Lease Duration.
   - Explicitly labeled read-only (no add/edit/delete controls).
-- **WAN IP & Reconnect History Table:**
-  - Chronological list of IP changes and reconnects: Timestamp, Change Type (`IPv4`, `IPv6 Prefix`, `Reconnect`), Previous Value, New Value.
+- **WAN IP & Reconnect History Table (`DataTable`):**
+  - Sortable, searchable chronological list of IP changes and reconnects: Timestamp, Change Type (`IPv4`, `IPv6 Prefix`, `Reconnect`), Previous Value, New Value.
 
 ### 3. `NetworkMeshPage` (`/network`)
 
@@ -162,50 +165,66 @@ LAN topology, client inventory, and presence history powered by `GET /api/networ
 
 - **Interactive SVG Mesh Topology Diagram:**
   - Pure SVG graph laid out hierarchically: **Mesh Master (FRITZ!Box)** -> **Repeaters / Mesh Nodes** -> **Connected Clients** (grouped/collapsible if client count is high to preserve readability).
+  - Supports **pan & zoom** controls and an **expandable in-page Mesh overlay** for inspecting dense topologies comfortably without leaving the SPA.
   - Edge encoding:
     - **LAN links:** solid cyan lines (`stroke` cyan)
     - **Wi-Fi links:** dashed emerald lines (`stroke-dasharray`, emerald)
-  - Interaction: hover or click any node or link to highlight its path back to the Master and show a floating inspector pill/panel with interface, band, RX/TX link rate, signal quality (if Wi-Fi), and IP/MAC.
+  - Interaction: hover or click any node or link to highlight its path back to the Master and show a floating inspector pill/panel with interface, band, RX/TX link rate, signal quality (if Wi-Fi), IP/MAC, and a contextual link to `/devices/<mac>`.
   - Graceful fallback if `GetMeshListPath` is unavailable: build a flat topology tree from the host table or show a concise notice.
 - **Active Clients Presence History Chart (ECharts):**
-  - Time series of total active clients alongside breakdown curves (LAN, Wi-Fi, Guest, VPN) over the selected `range`.
+  - **Stacked bar chart** of active clients broken down by connection category (LAN, Wi-Fi, Guest, VPN) over the selected `range`.
 - **LAN Ethernet & DHCP Summary Cards:**
   - Ethernet port statistics (link speed, state, received/sent bytes, packet errors if reported).
   - DHCP server summary (enabled badge, pool range, gateway, subnet mask, domain if reported).
-- **Hosts Table:**
-  - Search bar (matches hostname, IPv4, IPv6, MAC, vendor/interface).
+- **Hosts Table (`DataTable`):**
+  - Universal sortable and searchable table matching hostname, IPv4, IPv6, MAC, and vendor/interface.
   - Filter chips: `All`, `Active`, `LAN`, `Wi-Fi`, `Guest`, `VPN`.
-  - Sortable columns: Name, IP Address, Interface/Band, Link Speed, Signal (RSSI/quality), Status, Last Seen.
+  - Sortable columns: Name (links to `/devices/<mac>`), IP Address, Interface/Band, Link Speed, Signal (RSSI/quality), Status, Last Seen.
   - Monospace `tabular-nums` formatting for IP, MAC, speed, and signal.
 - **Online / Offline Client Timeline:**
-  - Recent connect/disconnect transitions ordered newest first, with client name, interface badge, transition arrow (Online emerald / Offline slate/rose), and timestamp.
+  - Recent connect/disconnect transitions ordered newest first, with client name (contextual link to `/devices/<mac>`), interface badge, transition arrow (Online emerald / Offline slate/rose), and timestamp.
 
-### 3a. `DeviceDetailPage` (`/network/device/<mac>`)
+### 4. `DevicesPage` (`/devices`)
 
-Drill-down detail view for a single LAN/Wi-Fi/Mesh client reached by clicking a row in `NetworkMeshPage` or `WifiPage`, powered by `GET /api/network/device?mac=`.
+Enriched, snapshot-backed device inventory powered by `GET /api/devices`.
 
-- **Device Header Card:** Hostname, MAC address, IPv4/IPv6 addresses, active/offline status pill, interface/band badge, and back navigation to `/network`.
+- **Summary KPI Strip:** Clickable count pills/cards for `Total`, `Active`, `Offline`, `LAN`, `Wi-Fi`, `Guest`, and `VPN`.
+- **Filter Chips:** `All`, `Active`, `Offline`, `LAN`, `Wi-Fi`, `Guest`, `VPN`.
+- **Devices Table (`DataTable`):**
+  - Universal sortable and searchable table covering hostname, MAC, IPv4, vendor/interface, and uplink node.
+  - Columns: Name / MAC, Status, IP Address, Interface / Band, Via (parent uplink node + hop count badge), Effective RX/TX (bottleneck throughput along the mesh path), Signal, Last Seen.
+  - Clicking a device row or name navigates to `/devices/<mac>`. Contextual links also jump to `/network` and `/wifi`.
+
+### 4a. `DeviceDetailPage` (`/devices/<mac>`, alias `/network/device/<mac>`)
+
+Drill-down detail view for a single LAN/Wi-Fi/Mesh client reached from Overview, Network & Mesh, Devices, Wi-Fi, or Internet port mappings, powered by `GET /api/network/device?mac=`.
+
+- **Device Header Card:** Hostname, MAC address, IPv4/IPv6 addresses, active/offline status pill, interface/band badge, and contextual navigation back to `/devices`, `/network`, and `/wifi`.
+- **Multi-Hop Connection Path & Bottleneck Throughput:**
+  - Displays the ordered hop-by-hop path (`mesh.path`) from the Mesh Master to this device, including hop count (`mesh.hop_count`), link type/band, per-hop RX/TX link rate, and signal quality. Intermediate and parent nodes are clickable links to `/devices/<mac>`.
+  - Highlights **effective bottleneck throughput** (`mesh.effective_rx_mbps` / `mesh.effective_tx_mbps`) computed as the minimum non-zero RX/TX rate across all hops on the path.
 - **Wi-Fi Station Telemetry (when connected via WLAN):** Signal quality (`%` / dBm), RX/TX link speeds, band/radio details.
 - **Mesh Topology Position:** Indicates whether the device is present in the mesh graph, its depth, parent uplink node (clickable to navigate to parent device), link rate/type, and downstream child nodes (when the device is a repeater/switch).
-- **Port Mappings (Read-Only):** Active/inactive IPv4 port forwards targeting this device's IP address, with a link to `/internet`.
+- **30-Day IP History (`ip_history`):** Lists observed IP addresses for this MAC over the last 30 days with `first_seen`, `last_seen`, and a `Current` badge on the active address.
+- **Port Mappings (Read-Only):** Active/inactive IPv4 port forwards targeting this device's IP address, with a contextual link to `/internet`.
 - **Recent Transitions Timeline:** Chronological online/offline, IP-change, and interface-change events scoped to this MAC address.
 
-### 4. `WifiPage` (`/wifi`)
+### 5. `WifiPage` (`/wifi`)
 
 Radio configuration, wireless clients, and association trends powered by `GET /api/wifi?range=`.
 
 - **Per-Radio Summary Cards:**
   - Dynamically renders one card per detected radio (typically `2.4 GHz`, `5 GHz`, `6 GHz`, and `Guest`).
   - Displays: Enabled/disabled pill, SSID, BSSID (`tabular-nums`), Channel + `Auto` channel flag badge, Wi-Fi standard (e.g., Wi-Fi 6 / 802.11ax), Security/Encryption, Channel Width (MHz), Night Control / schedule status (when reported), RX/TX packet & error counters, and connected client count.
-- **Connected Wi-Fi Stations Table:**
-  - Filterable by band (`All`, `2.4 GHz`, `5 GHz`, `6 GHz`, `Guest`) and search text.
-  - Columns: Hostname / MAC, Band badge, Signal quality bars (with numeric dBm / % readout), RX link speed, TX link speed, IP address.
+- **Connected Wi-Fi Stations Table (`DataTable`):**
+  - Universal sortable and searchable table filterable by band (`All`, `2.4 GHz`, `5 GHz`, `6 GHz`, `Guest`).
+  - Columns: Hostname / MAC (links to `/devices/<mac>`), Band badge, Signal quality bars (with numeric dBm / % readout), RX link speed, TX link speed, IP address.
 - **Associations Over Time Chart (ECharts):**
-  - Stacked or multi-line time series showing connected station counts per radio over the selected `range`.
+  - **Stacked bar chart** showing connected station counts per radio (`2.4 GHz`, `5 GHz`, `6 GHz`, `Guest`) over the selected `range`.
 
-### 5. `SystemLogsPage` (`/system`)
+### 6. `SystemLogsPage` (`/system`)
 
-Device diagnostics, collector observability, resource trends, and persistent event logs powered by `GET /api/system?range=` and `GET /api/logs?category=&q=&limit=&offset=`.
+Device diagnostics, collector observability, resource trends, and persistent event logs powered by `GET /api/system?range=` and `GET /api/logs?category=&q=&sort_by=&sort_dir=&limit=&offset=`.
 
 - **Device & Firmware Card:**
   - Model name, hardware revision, FRITZ!OS version, uptime, and firmware update availability badge (amber when update is available).
@@ -218,12 +237,13 @@ Device diagnostics, collector observability, resource trends, and persistent eve
 - **Box CPU / RAM / Temperature Chart (ECharts):**
   - Dual-axis time-series chart: CPU % and RAM % (0–100% left axis) + CPU temperature (°C right axis, amber).
   - If `FRITZ_ENABLE_WEBUI_METRICS=false` or the FRITZ!Box does not return `ecoStat` data, display a clean explanatory notice without throwing errors.
-- **Persistent Reboot-Surviving Event Log:**
+- **Persistent Reboot-Surviving Event Log (`DataTable`):**
   - Category filter tabs: `All`, `Internet`, `System`, `Wi-Fi`, `Telephony`, `USB`.
-  - Debounced (~300 ms) full-text search input querying `q` server-side.
+  - Debounced (~300 ms) full-text cross-category search input querying `q` server-side across both `message` and `category`.
+  - Server-side sortable columns (`sort_by=ts|category|message`, `sort_dir=asc|desc`).
   - Paginated list/table (`limit`, `offset`) showing timestamp, category pill, and message text. Deduplicated in SQLite so historical events survive router restarts.
 
-### 6. `TelephonySmartHomePage` (`/telephony`)
+### 7. `TelephonySmartHomePage` (`/telephony`)
 
 Combined telephony and smart-home view powered by `GET /api/telephony` and `GET /api/smarthome`. Both sections degrade cleanly with informative empty states when hardware or permissions are absent.
 
@@ -277,10 +297,11 @@ All endpoints live under `/api`. Responses are UTF-8 JSON (`application/json`) e
 | `GET` | `/api/internet?range=` | Required | `200`, `400`, `401`, `500` | Throughput series, daily volume, addressing, port mappings, WAN history |
 | `GET` | `/api/dsl?range=` | Required | `200`, `400`, `401`, `500` | DSL availability flag, sync/capacity, SNR/attenuation, error counters |
 | `GET` | `/api/network?range=` | Required | `200`, `400`, `401`, `500` | Mesh topology, hosts, presence history, LAN/DHCP stats, online/offline timeline |
-| `GET` | `/api/network/device?mac=` | Required | `200`, `400`, `401`, `404`, `500` | Single-device detail view (host, WLAN station, mesh uplink/children, port forwards, transitions) |
+| `GET` | `/api/devices` | Required | `200`, `401`, `500` | Snapshot-backed enriched device inventory with uplink/hop/bottleneck metrics and summary counts |
+| `GET` | `/api/network/device?mac=` | Required | `200`, `400`, `401`, `404`, `500` | Single-device detail view (host, WLAN station, multi-hop mesh path + bottleneck rate, 30-day IP history, port forwards, transitions) |
 | `GET` | `/api/wifi?range=` | Required | `200`, `400`, `401`, `500` | Radio cards, connected stations, associations over time |
 | `GET` | `/api/system?range=` | Required | `200`, `400`, `401`, `500` | Device/firmware, NTP, USB/NAS, collector health, `ecoStat` history |
-| `GET` | `/api/logs?category=&q=&limit=&offset=` | Required | `200`, `400`, `401`, `500` | Paginated, filterable, searchable reboot-surviving event log |
+| `GET` | `/api/logs?category=&q=&sort_by=&sort_dir=&limit=&offset=` | Required | `200`, `400`, `401`, `500` | Paginated, sortable, filterable, cross-category searchable reboot-surviving event log |
 | `GET` | `/api/telephony` | Required | `200`, `401`, `500` | VoIP numbers, DECT handsets, TAM, call list |
 | `GET` | `/api/smarthome` | Required | `200`, `401`, `500` | Smart Home device list and measurements |
 | `GET` | `/api/stream` | Required | `200`, `401` | Server-Sent Events stream for live updates |
@@ -389,6 +410,22 @@ Idempotent: destroys the session row if a valid session cookie is present and al
 }
 ```
 
+#### `GET /api/devices`
+Snapshot-backed inventory combining cached `hosts` and `mesh` snapshots with per-device uplink, hop count, and bottleneck rates.
+```json
+{
+  "hosts": [
+    {
+      "mac": "02:00:00:00:00:10", "name": "workstation", "ip": "192.0.2.20", "active": true,
+      "interface": "LAN", "band": "", "speed_mbps": 1000, "signal_dbm": null, "last_seen": 1735000000,
+      "via_name": "FRITZ!Box 7590", "via_mac": "02:00:00:00:00:01", "via_role": "master",
+      "hop_count": 1, "effective_rx_mbps": 1000, "effective_tx_mbps": 1000
+    }
+  ],
+  "summary": { "total": 18, "active": 12, "offline": 6, "lan": 5, "wifi": 6, "guest": 1, "vpn": 0 }
+}
+```
+
 #### `GET /api/network/device?mac=02:00:00:00:00:10`
 Returns `400` when `mac` is missing, `404` when no host, station, mesh node, or client transition matches the MAC address.
 ```json
@@ -400,12 +437,23 @@ Returns `400` when `mac` is missing, `404` when no host, station, mesh node, or 
     "in_mesh": true,
     "node_id": "client-1",
     "depth": 1,
-    "parent": { "id": "node-1", "name": "FRITZ!Box 7590", "mac": "02:00:00:00:00:01", "ip": "192.0.2.1" },
+    "parent": { "id": "node-1", "name": "FRITZ!Box 7590", "mac": "02:00:00:00:00:01", "ip": "192.0.2.1", "role": "master" },
     "link": { "type": "lan", "band": "", "rx_mbps": 1000, "tx_mbps": 1000, "signal_percent": 0 },
-    "children": []
+    "children": [],
+    "path": [
+      {
+        "from": { "id": "node-1", "name": "FRITZ!Box 7590", "mac": "02:00:00:00:00:01", "ip": "192.0.2.1", "role": "master" },
+        "to": { "id": "client-1", "name": "workstation", "mac": "02:00:00:00:00:10", "ip": "192.0.2.20", "role": "client" },
+        "type": "lan", "band": "", "rx_mbps": 1000, "tx_mbps": 1000, "signal_percent": 0
+      }
+    ],
+    "hop_count": 1,
+    "effective_rx_mbps": 1000,
+    "effective_tx_mbps": 1000
   },
   "port_mappings": [],
-  "transitions": [{ "ts": 1735000000, "mac": "02:00:00:00:00:10", "name": "workstation", "state": "online", "interface": "LAN" }]
+  "transitions": [{ "ts": 1735000000, "mac": "02:00:00:00:00:10", "name": "workstation", "state": "online", "interface": "LAN" }],
+  "ip_history": [{ "ip": "192.0.2.20", "first_seen": 1734000000, "last_seen": 1735000000, "current": true }]
 }
 ```
 
@@ -434,8 +482,8 @@ Returns `400` when `mac` is missing, `404` when no host, station, mesh node, or 
 }
 ```
 
-#### `GET /api/logs?category=all&q=&limit=100&offset=0`
-Allowed `category` values: `all`, `internet`, `system`, `wifi`, `telephony`, `usb`. `limit` max `500` (default `100`).
+#### `GET /api/logs?category=all&q=&sort_by=ts&sort_dir=desc&limit=100&offset=0`
+Allowed `category` values: `all`, `internet`, `system`, `wifi`, `telephony`, `usb`. Allowed `sort_by` values: `ts`, `category`, `message` (default `ts`). Allowed `sort_dir` values: `asc`, `desc` (default `desc`). `q` performs a cross-category substring search across both `message` and `category`. `limit` max `500` (default `100`).
 ```json
 {
   "total": 420,

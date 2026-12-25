@@ -532,3 +532,147 @@ func TestDSLResourcePresenceWLANAndEventQueries(t *testing.T) {
 		t.Fatalf("GetRecentClientEvents = %+v, err=%v", cEvs, err)
 	}
 }
+
+func TestClientIPHistoryUpsertBackfillCutoffAndRetention(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "ip_history.db")
+	st, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	now := int64(1800000000)
+	day := int64(86400)
+
+	// Upsert preserves earliest first_seen and advances last_seen; skips empty MAC/IP.
+	if err := st.UpsertClientIPs(ctx, map[string]string{
+		"02:00:00:00:00:aa": "192.0.2.10",
+		"02:00:00:00:00:bb": "",
+		"":                  "192.0.2.11",
+	}, now-10*day); err != nil {
+		t.Fatalf("UpsertClientIPs 1: %v", err)
+	}
+	if err := st.UpsertClientIPs(ctx, map[string]string{
+		" 02:00:00:00:00:AA ": " 192.0.2.10 ",
+	}, now-2*day); err != nil {
+		t.Fatalf("UpsertClientIPs 2: %v", err)
+	}
+	// Earlier timestamp must not overwrite larger last_seen or non-zero first_seen.
+	if err := st.UpsertClientIPs(ctx, map[string]string{
+		"02:00:00:00:00:AA": "192.0.2.10",
+	}, now-5*day); err != nil {
+		t.Fatalf("UpsertClientIPs 3: %v", err)
+	}
+	// Older IP outside 30d window.
+	if err := st.UpsertClientIPs(ctx, map[string]string{
+		"02:00:00:00:00:AA": "192.0.2.20",
+	}, now-35*day); err != nil {
+		t.Fatalf("UpsertClientIPs old: %v", err)
+	}
+
+	// Seed a legacy client_event with IP to verify idempotent backfill on reopen.
+	if err := st.InsertClientEvent(ctx, ClientEvent{
+		TS: now - 20*day, MAC: "02:00:00:00:00:cc", IP: "192.0.2.30", Hostname: "legacy-ip", EventType: "online", Interface: "LAN",
+	}); err != nil {
+		t.Fatalf("InsertClientEvent 1: %v", err)
+	}
+	if err := st.InsertClientEvent(ctx, ClientEvent{
+		TS: now - 15*day, MAC: "02:00:00:00:00:CC", IP: "192.0.2.30", Hostname: "legacy-ip", EventType: "offline", Interface: "LAN",
+	}); err != nil {
+		t.Fatalf("InsertClientEvent 2: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	st, err = Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer st.Close()
+
+	// 30d cutoff excludes the 35d-old IP and returns normalized entry.
+	hist, err := st.GetClientIPHistory(ctx, "02:00:00:00:00:aa", now-30*day, 50)
+	if err != nil {
+		t.Fatalf("GetClientIPHistory: %v", err)
+	}
+	if len(hist) != 1 || hist[0].IP != "192.0.2.10" || hist[0].FirstSeen != now-10*day || hist[0].LastSeen != now-2*day {
+		t.Fatalf("unexpected ip history: %+v", hist)
+	}
+
+	// Verify backfilled MAC from client_events.
+	backfilled, err := st.GetClientIPHistory(ctx, "02:00:00:00:00:cc", now-30*day, 0)
+	if err != nil {
+		t.Fatalf("GetClientIPHistory backfilled: %v", err)
+	}
+	if len(backfilled) != 1 || backfilled[0].IP != "192.0.2.30" || backfilled[0].FirstSeen != now-20*day || backfilled[0].LastSeen != now-15*day {
+		t.Fatalf("unexpected backfilled ip history: %+v", backfilled)
+	}
+
+	// Retention with RawDays=14 must still retain >= 30 days of client_ip_history.
+	if err := st.PruneRetention(ctx, now, RetentionConfig{
+		RawDays:        14,
+		TrafficRawDays: 7,
+		Rollup5mDays:   90,
+		Rollup1hDays:   365,
+		LogDays:        180,
+	}); err != nil {
+		t.Fatalf("PruneRetention: %v", err)
+	}
+	afterPrune, err := st.GetClientIPHistory(ctx, "02:00:00:00:00:AA", 0, 50)
+	if err != nil {
+		t.Fatalf("GetClientIPHistory after prune: %v", err)
+	}
+	if len(afterPrune) != 1 || afterPrune[0].IP != "192.0.2.10" {
+		t.Fatalf("expected only >=30d IP kept after prune (RawDays=14 clamped to 30d), got %+v", afterPrune)
+	}
+	// Backfilled 15d-old entry must also survive RawDays=14 pruning.
+	afterPruneCC, err := st.GetClientIPHistory(ctx, "02:00:00:00:00:CC", 0, 50)
+	if err != nil || len(afterPruneCC) != 1 {
+		t.Fatalf("expected 15d-old IP kept when RawDays=14, got %+v err=%v", afterPruneCC, err)
+	}
+}
+
+func TestQueryDeviceLogsSorted(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	entries := []DeviceLogInput{
+		{TS: 1000, RawTime: "24.12.26 10:00:00", Category: "wifi", Message: "Zeta event"},
+		{TS: 2000, RawTime: "24.12.26 10:00:01", Category: "internet", Message: "Alpha event"},
+		{TS: 3000, RawTime: "24.12.26 10:00:02", Category: "system", Message: "Beta event"},
+		{TS: 4000, RawTime: "24.12.26 10:00:03", Category: "internet", Message: "Gamma event"},
+	}
+	if _, err := st.UpsertDeviceLogs(ctx, entries, 5000); err != nil {
+		t.Fatalf("UpsertDeviceLogs: %v", err)
+	}
+
+	// Category search matches category column as well as message column.
+	catRows, catTotal, err := st.QueryDeviceLogsSorted(ctx, "all", "wifi", "ts", "asc", 10, 0)
+	if err != nil || catTotal != 1 || len(catRows) != 1 || catRows[0].Category != "wifi" {
+		t.Fatalf("category search mismatch: total=%d rows=%+v err=%v", catTotal, catRows, err)
+	}
+
+	// Sort by category ASC with deterministic id ASC tie-break.
+	byCat, total, err := st.QueryDeviceLogsSorted(ctx, "all", "", "category", "asc", 10, 0)
+	if err != nil || total != 4 || len(byCat) != 4 {
+		t.Fatalf("sort category asc failed: total=%d len=%d err=%v", total, len(byCat), err)
+	}
+	if byCat[0].Category != "internet" || byCat[1].Category != "internet" || byCat[2].Category != "system" || byCat[3].Category != "wifi" {
+		t.Fatalf("unexpected category asc order: %+v", byCat)
+	}
+	if byCat[0].ID >= byCat[1].ID {
+		t.Fatalf("expected ascending id tie-break, got %+v", byCat[:2])
+	}
+
+	// Sort by message DESC.
+	byMsg, _, err := st.QueryDeviceLogsSorted(ctx, "all", "", "message", "desc", 10, 0)
+	if err != nil || len(byMsg) != 4 || byMsg[0].Message != "Zeta event" || byMsg[3].Message != "Alpha event" {
+		t.Fatalf("unexpected message desc order: %+v err=%v", byMsg, err)
+	}
+
+	// Unknown sortBy falls back to ts DESC.
+	byDefault, _, err := st.QueryDeviceLogsSorted(ctx, "all", "", "invalid", "bogus", 10, 0)
+	if err != nil || len(byDefault) != 4 || byDefault[0].TS != 4000 || byDefault[3].TS != 1000 {
+		t.Fatalf("unexpected default sort fallback: %+v err=%v", byDefault, err)
+	}
+}

@@ -84,7 +84,7 @@ Recommended production container posture:
   - `PRAGMA synchronous = NORMAL;`
   - `PRAGMA foreign_keys = ON;`
 
-### Schema (13 Tables)
+### Schema (14 Tables)
 
 ```sql
 -- 1. Raw fast-tier traffic samples (10s interval)
@@ -261,6 +261,17 @@ CREATE TABLE IF NOT EXISTS client_state (
     first_seen INTEGER NOT NULL DEFAULT 0,
     last_seen  INTEGER NOT NULL DEFAULT 0
 );
+
+-- 14. Per-MAC cached IP history (backfilled idempotently from client_events)
+CREATE TABLE IF NOT EXISTS client_ip_history (
+    mac        TEXT    NOT NULL,
+    ip         TEXT    NOT NULL,
+    first_seen INTEGER NOT NULL,
+    last_seen  INTEGER NOT NULL,
+    PRIMARY KEY (mac, ip)
+);
+CREATE INDEX IF NOT EXISTS idx_client_ip_history_mac_last_seen
+    ON client_ip_history (mac, last_seen DESC);
 ```
 
 ### Rollups, Range Resolution & Retention
@@ -271,7 +282,8 @@ CREATE TABLE IF NOT EXISTS client_state (
   - Requested span `> 24h` and `<= 14d`: query `traffic_rollups_5m` (falling back to raw `traffic_samples` if no rollup rows exist yet after a fresh install).
   - Requested span `> 14d`: query `traffic_rollups_1h` (falling back to `traffic_rollups_5m`, then raw `traffic_samples`, before the first completed rollup).
 - **Downsampling:** Responses returned to chart endpoints are bucket-downsampled to at most **`480` data points** per series so browser rendering stays fast over multi-week or multi-month windows.
-- **Retention Pruning:** Configurable retention windows prune expired rows from raw samples, rollups, events, device logs, and expired `sessions` rows periodically (default keeps raw samples shorter than `5m` rollups, and `1h` rollups longest).
+- **Retention Pruning:** Configurable retention windows prune expired rows from raw samples, rollups, events, device logs, and expired `sessions` rows periodically (default keeps raw samples shorter than `5m` rollups, and `1h` rollups longest). `client_ip_history` is retained for **`max(30, RETENTION_RAW_DAYS)`** days so Device Details consistently retains at least a 30-day IP history window.
+- **Client IP History Backfill:** On startup migration, `client_ip_history` is idempotently backfilled (`INSERT OR IGNORE`) from existing `client_events` rows containing both a non-empty MAC and IP address, grouping by `(UPPER(mac), ip)` to preserve `first_seen`/`last_seen`.
 - **Reboot-Surviving Device Logs:** Because the FRITZ!Box clears its in-memory `DeviceLog` on reboot, every rare-tier poll normalizes each log line (`raw_time | category | message`), computes a **SHA-256** digest, and upserts it into `device_logs` (`UNIQUE(hash)`), updating `last_seen` for existing entries while preserving historical entries across router restarts.
 
 ## 4-Tier Fault-Isolated Collector
@@ -282,7 +294,7 @@ The collector runs four independent loops, each with its own context timeout and
 | --- | --- | --- | --- |
 | **Fast** | Adaptive: `10s` active / `60s` idle (`POLL_FAST_IDLE_INTERVAL`) | `X_AVM-DE_GetOnlineMonitor` + IGD2 64-bit byte counters (`GetAddonInfos`) | `traffic_samples` + SSE `traffic` event |
 | **Medium** | `30s` | Optional `WANDSLInterfaceConfig`, WAN PPP/IP info, IPv6 address & prefix, DNS servers, DDNS, MyFRITZ, port mappings, IPv6 firewall status, optional WebUI `ecoStat` (CPU/RAM/temp) | `dsl_samples`, `box_resource_samples`, `wan_events`, `snapshots` + SSE `wan` / `dsl` / `resources` events |
-| **Slow** | `60s` | `WLANConfiguration:1..4` radios & associated stations, Hosts list (enriched with WLAN RSSI/speed/band), Mesh graph, LAN Ethernet stats, DHCP info | `client_presence_samples`, `wlan_samples`, `client_events`, `snapshots` + SSE `clients` / `wlan` events |
+| **Slow** | `60s` | `WLANConfiguration:1..4` radios & associated stations, Hosts list (enriched with WLAN RSSI/speed/band), Mesh graph, LAN Ethernet stats, DHCP info | `client_presence_samples`, `wlan_samples`, `client_events`, `client_ip_history`, `snapshots` + SSE `clients` / `wlan` events |
 | **Rare** | `300s` | DeviceInfo, FirmwareInfo, TimeInfo, StorageInfo, `DeviceLog`, Telephony (numbers, DECT handsets, TAM, call list), Smart Home devices | `device_logs`, `snapshots` + SSE `device` / `logs` events |
 
 ### Key Collector Behaviors
@@ -292,8 +304,17 @@ The collector runs four independent loops, each with its own context timeout and
 - **Transition Diffing:**
   - *WAN diffing:* compares `ConnectionStatus`, IPv4 address, IPv6 address, and IPv6 prefix against the previous snapshot and appends rows to `wan_events` on change.
   - *Client diffing:* compares MAC presence, IP address, and interface type (`LAN`/`WLAN`/guest) against the previous host map and appends rows to `client_events` on join, leave, or address change.
-- **SSE Broadcast Hub (`GET /api/stream`):** Maintains per-subscriber buffered channels. Publishing uses non-blocking sends (`select { case ch <- msg: default: }`) so a slow or stalled browser tab never blocks the collector or other clients.
+- **SSE Broadcast Hub (`GET /api/stream`) & Visibility-Aware Pause/Resume:** Maintains per-subscriber buffered channels. Publishing uses non-blocking sends (`select { case ch <- msg: default: }`) so a slow or stalled browser tab never blocks the collector or other clients. In the browser, `useEventStream` applies a **15-second grace period** after `document.visibilityState` transitions to `hidden` before closing the `EventSource` and marking the indicator `paused` (it also closes immediately on `pagehide`). Once no active subscribers remain, the collector drops its `fast` tier from `10s` active polling to `60s` idle polling (`POLL_FAST_IDLE_INTERVAL`). When the tab returns to `visible`, the grace timer is cancelled (or the stream reconnects immediately and triggers a revision refresh across views).
 - **Snapshot Caching:** Every tier persists its latest serialized JSON payload in `snapshots`, allowing immediate dashboard hydration after a container restart before the first full poll cycle completes.
+
+### Key Read API Behaviors
+
+- **`GET /api/devices`:** Snapshot-backed enriched device inventory combining the cached `hosts` and `mesh` snapshots. Each device is augmented with uplink metadata (`via_name`, `via_mac`, `via_role`), `hop_count`, and bottleneck `effective_rx_mbps`/`effective_tx_mbps`, alongside summary counts (`total`, `active`, `offline`, `lan`, `wifi`, `guest`, `vpn`).
+- **`GET /api/network/device?mac=`:** Merges host, WLAN station, mesh node, port-mapping, and transition data with:
+  - multi-hop `mesh.path` (ordered hops from Mesh Master to target device, traced with cycle protection up to 32 hops) and `mesh.hop_count`;
+  - bottleneck `mesh.effective_rx_mbps` and `mesh.effective_tx_mbps` (minimum non-zero RX/TX link rate across all hops on the path);
+  - 30-day `ip_history` loaded from `client_ip_history` with a `current` flag marking the active IP address.
+- **`GET /api/logs`:** Supports allowlisted server-side sorting via `sort_by` (`ts`, `category`, `message`) and `sort_dir` (`asc`, `desc`) plus cross-category substring search (`q` matched safely with `LIKE ... ESCAPE '\'` across both `message` and `category`).
 
 ## Authentication & Session Flow
 

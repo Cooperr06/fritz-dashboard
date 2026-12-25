@@ -660,3 +660,245 @@ func TestDIPTypedNilDependenciesAndCollectorStatusStub(t *testing.T) {
 		t.Fatalf("expected /api/dsl available == true from CollectorStatus stub")
 	}
 }
+
+func TestDevicesMeshPathIPHistoryPortMappingsAndLogSorting(t *testing.T) {
+	ts, st, _, _ := setupTestServer(t)
+	client := ts.Client()
+	ctx := context.Background()
+	now := time.Now().Unix()
+
+	// Unauthenticated GET /api/devices must return 401.
+	if resp, err := client.Get(ts.URL + "/api/devices"); err != nil {
+		t.Fatalf("unauth GET /api/devices: %v", err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauth GET /api/devices = %d, want 401", resp.StatusCode)
+		}
+	}
+
+	// Authenticate.
+	loginReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/auth/login", strings.NewReader(`{"username":"admin","password":"ok"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("X-Forwarded-For", "192.0.2.90")
+	loginResp, err := client.Do(loginReq)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	_ = loginResp.Body.Close()
+	var sessionCookie *http.Cookie
+	for _, c := range loginResp.Cookies() {
+		if c.Name == auth.CookieName {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatalf("missing session cookie")
+	}
+
+	authGet := func(path string) (*http.Response, []byte) {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		req.AddCookie(sessionCookie)
+		r, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		return r, b
+	}
+
+	// Seed 3-hop mesh: master --(LAN 0/0)--> rep1 --(Wi-Fi 1200/900)--> rep2 --(Wi-Fi 433/300)--> leaf.
+	_ = st.SaveSnapshot(ctx, "hosts", []byte(`[
+		{"mac":"02:00:00:00:00:01","name":"FRITZ!Box","ip":"192.0.2.1","active":true,"interface":"LAN","speed_mbps":1000,"last_seen":`+fmt.Sprint(now)+`},
+		{"mac":"02:00:00:00:00:02","name":"Repeater-1","ip":"192.0.2.2","active":true,"interface":"LAN","speed_mbps":1000,"last_seen":`+fmt.Sprint(now)+`},
+		{"mac":"02:00:00:00:00:03","name":"Repeater-2","ip":"192.0.2.3","active":true,"interface":"Wi-Fi","band":"5GHz","speed_mbps":1200,"last_seen":`+fmt.Sprint(now)+`},
+		{"mac":"02:00:00:00:00:10","name":"Leaf-TV","ip":"192.0.2.10","active":true,"interface":"Wi-Fi","band":"5GHz","speed_mbps":433,"first_seen":`+fmt.Sprint(now-3600)+`,"last_seen":`+fmt.Sprint(now)+`},
+		{"mac":"02:00:00:00:00:11","name":"Guest-Phone","ip":"192.0.2.11","active":true,"interface":"Wi-Fi","guest":true,"last_seen":`+fmt.Sprint(now)+`},
+		{"mac":"02:00:00:00:00:12","name":"VPN-Laptop","ip":"192.0.2.12","active":true,"interface":"Other","vpn":true,"last_seen":`+fmt.Sprint(now)+`},
+		{"mac":"02:00:00:00:00:13","name":"Old-Tablet","ip":"192.0.2.13","active":false,"interface":"Wi-Fi","last_seen":`+fmt.Sprint(now-86400)+`},
+		{"mac":"02:00:00:00:00:14","name":"Dormant-Server","ip":"192.0.2.20","active":false,"interface":"LAN","last_seen":`+fmt.Sprint(now-1000)+`},
+		{"mac":"02:00:00:00:00:15","name":"Active-Server","ip":"192.0.2.20","active":true,"interface":"LAN","last_seen":`+fmt.Sprint(now)+`}
+	]`), now)
+	_ = st.SaveSnapshot(ctx, "mesh", []byte(`{
+		"available":true,
+		"nodes":[
+			{"id":"m","name":"FRITZ!Box","role":"master","ip":"192.0.2.1","mac":"02:00:00:00:00:01","depth":0},
+			{"id":"r1","name":"Repeater-1","role":"slave","ip":"192.0.2.2","mac":"02:00:00:00:00:02","depth":1},
+			{"id":"r2","name":"Repeater-2","role":"slave","ip":"192.0.2.3","mac":"02:00:00:00:00:03","depth":2},
+			{"id":"leaf","name":"Leaf-TV","role":"client","ip":"192.0.2.10","mac":"02:00:00:00:00:10","depth":3}
+		],
+		"links":[
+			{"source":"m","target":"r1","type":"lan","band":"","rx_mbps":0,"tx_mbps":0,"signal_percent":0},
+			{"source":"r1","target":"r2","type":"wifi","band":"5GHz","rx_mbps":1200,"tx_mbps":900,"signal_percent":88},
+			{"source":"r2","target":"leaf","type":"wifi","band":"5GHz","rx_mbps":433,"tx_mbps":300,"signal_percent":62}
+		]
+	}`), now)
+	_ = st.SaveSnapshot(ctx, "wan", []byte(`{
+		"status":"Connected",
+		"provider":"ISP",
+		"ipv4":"198.51.100.1",
+		"dns_ipv4":["192.0.2.1"],
+		"dns_ipv6":[],
+		"port_mappings":[
+			{"enabled":true,"protocol":"TCP","external_port":443,"internal_client":"192.0.2.20","internal_port":443,"description":"HTTPS","lease_duration":0},
+			{"enabled":true,"protocol":"UDP","external_port":51820,"internal_client":"192.0.2.250","internal_port":51820,"description":"Unknown","lease_duration":0}
+		]
+	}`), now)
+
+	// Persist an old IP for Leaf-TV so current IP gets prepended and old IP is retained.
+	if err := st.UpsertClientIPs(ctx, map[string]string{"02:00:00:00:00:10": "192.0.2.99"}, now-5*86400); err != nil {
+		t.Fatalf("UpsertClientIPs: %v", err)
+	}
+
+	// 1. GET /api/devices
+	rDevs, bDevs := authGet("/api/devices")
+	if rDevs.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/devices = %d body=%s", rDevs.StatusCode, bDevs)
+	}
+	var devsResp struct {
+		Hosts []struct {
+			MAC             string `json:"mac"`
+			ViaName         string `json:"via_name"`
+			ViaMAC          string `json:"via_mac"`
+			ViaRole         string `json:"via_role"`
+			HopCount        *int   `json:"hop_count"`
+			EffectiveRXMbps int    `json:"effective_rx_mbps"`
+			EffectiveTXMbps int    `json:"effective_tx_mbps"`
+		} `json:"hosts"`
+		Summary struct {
+			Total   int `json:"total"`
+			Active  int `json:"active"`
+			Offline int `json:"offline"`
+			LAN     int `json:"lan"`
+			WiFi    int `json:"wifi"`
+			Guest   int `json:"guest"`
+			VPN     int `json:"vpn"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(bDevs, &devsResp); err != nil {
+		t.Fatalf("unmarshal /api/devices: %v", err)
+	}
+	if devsResp.Summary.Total != 9 || devsResp.Summary.Active != 7 || devsResp.Summary.Offline != 2 ||
+		devsResp.Summary.LAN != 3 || devsResp.Summary.WiFi != 2 || devsResp.Summary.Guest != 1 || devsResp.Summary.VPN != 1 {
+		t.Fatalf("unexpected summary: %+v", devsResp.Summary)
+	}
+	var foundLeaf bool
+	for _, h := range devsResp.Hosts {
+		if h.MAC == "02:00:00:00:00:10" {
+			foundLeaf = true
+			if h.ViaName != "Repeater-2" || h.ViaMAC != "02:00:00:00:00:03" || h.ViaRole != "slave" ||
+				h.HopCount == nil || *h.HopCount != 3 || h.EffectiveRXMbps != 433 || h.EffectiveTXMbps != 300 {
+				t.Fatalf("unexpected leaf enrichment: %+v", h)
+			}
+		}
+	}
+	if !foundLeaf {
+		t.Fatalf("leaf host missing from /api/devices")
+	}
+
+	// 2. GET /api/network/device?mac=... multi-hop path & ip_history
+	rLeaf, bLeaf := authGet("/api/network/device?mac=02:00:00:00:00:10")
+	if rLeaf.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/network/device = %d body=%s", rLeaf.StatusCode, bLeaf)
+	}
+	var leafResp struct {
+		Mesh struct {
+			InMesh          bool `json:"in_mesh"`
+			HopCount        int  `json:"hop_count"`
+			EffectiveRXMbps int  `json:"effective_rx_mbps"`
+			EffectiveTXMbps int  `json:"effective_tx_mbps"`
+			Path            []struct {
+				From struct {
+					ID string `json:"id"`
+				} `json:"from"`
+				To struct {
+					ID string `json:"id"`
+				} `json:"to"`
+				Type   string `json:"type"`
+				RXMbps int    `json:"rx_mbps"`
+				TXMbps int    `json:"tx_mbps"`
+			} `json:"path"`
+		} `json:"mesh"`
+		IPHistory []store.ClientIPHistoryEntry `json:"ip_history"`
+	}
+	if err := json.Unmarshal(bLeaf, &leafResp); err != nil {
+		t.Fatalf("unmarshal leaf device: %v", err)
+	}
+	if !leafResp.Mesh.InMesh || leafResp.Mesh.HopCount != 3 || len(leafResp.Mesh.Path) != 3 {
+		t.Fatalf("unexpected mesh path: %+v", leafResp.Mesh)
+	}
+	if leafResp.Mesh.Path[0].From.ID != "m" || leafResp.Mesh.Path[0].To.ID != "r1" ||
+		leafResp.Mesh.Path[2].From.ID != "r2" || leafResp.Mesh.Path[2].To.ID != "leaf" {
+		t.Fatalf("path not ordered root-to-device: %+v", leafResp.Mesh.Path)
+	}
+	// Bottleneck must ignore 0/0 LAN hop and pick 433/300.
+	if leafResp.Mesh.EffectiveRXMbps != 433 || leafResp.Mesh.EffectiveTXMbps != 300 {
+		t.Fatalf("unexpected bottleneck rates: rx=%d tx=%d", leafResp.Mesh.EffectiveRXMbps, leafResp.Mesh.EffectiveTXMbps)
+	}
+	if len(leafResp.IPHistory) != 2 || !leafResp.IPHistory[0].Current || leafResp.IPHistory[0].IP != "192.0.2.10" || leafResp.IPHistory[1].IP != "192.0.2.99" || leafResp.IPHistory[1].Current {
+		t.Fatalf("unexpected ip_history: %+v", leafResp.IPHistory)
+	}
+
+	// Device known only by ip_history must return 200 (not 404).
+	if err := st.UpsertClientIPs(ctx, map[string]string{"02:00:00:00:00:FE": "192.0.2.200"}, now-86400); err != nil {
+		t.Fatalf("UpsertClientIPs history-only: %v", err)
+	}
+	rHistOnly, bHistOnly := authGet("/api/network/device?mac=02:00:00:00:00:FE")
+	if rHistOnly.StatusCode != http.StatusOK || !strings.Contains(string(bHistOnly), `"192.0.2.200"`) {
+		t.Fatalf("history-only device = %d body=%s", rHistOnly.StatusCode, bHistOnly)
+	}
+
+	// 3. GET /api/internet port_mappings enrichment (prefers active host).
+	rInet, bInet := authGet("/api/internet?range=24h")
+	if rInet.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/internet = %d body=%s", rInet.StatusCode, bInet)
+	}
+	var inetResp struct {
+		PortMappings []struct {
+			ExternalPort   int    `json:"external_port"`
+			InternalClient string `json:"internal_client"`
+			DeviceMAC      string `json:"device_mac"`
+			DeviceName     string `json:"device_name"`
+		} `json:"port_mappings"`
+	}
+	if err := json.Unmarshal(bInet, &inetResp); err != nil {
+		t.Fatalf("unmarshal /api/internet: %v", err)
+	}
+	if len(inetResp.PortMappings) != 2 {
+		t.Fatalf("expected 2 port mappings, got %+v", inetResp.PortMappings)
+	}
+	if inetResp.PortMappings[0].DeviceMAC != "02:00:00:00:00:15" || inetResp.PortMappings[0].DeviceName != "Active-Server" {
+		t.Fatalf("expected Active-Server match, got %+v", inetResp.PortMappings[0])
+	}
+	if inetResp.PortMappings[1].DeviceMAC != "" || inetResp.PortMappings[1].DeviceName != "" {
+		t.Fatalf("expected unmatched mapping empty, got %+v", inetResp.PortMappings[1])
+	}
+
+	// 4. GET /api/logs sorting & invalid_sort.
+	_, _ = st.UpsertDeviceLogs(ctx, []store.DeviceLogInput{
+		{TS: now - 10, RawTime: "24.12.26 09:59:50", Category: "wifi", Message: "Zeta"},
+		{TS: now - 5, RawTime: "24.12.26 09:59:55", Category: "system", Message: "Alpha"},
+	}, now)
+	rSort, bSort := authGet("/api/logs?sort_by=category&sort_dir=asc&q=e")
+	if rSort.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/logs sorted = %d body=%s", rSort.StatusCode, bSort)
+	}
+	var logsResp struct {
+		Entries []store.DeviceLogRow `json:"entries"`
+	}
+	if err := json.Unmarshal(bSort, &logsResp); err != nil {
+		t.Fatalf("unmarshal /api/logs: %v", err)
+	}
+	if len(logsResp.Entries) < 2 || logsResp.Entries[0].Category > logsResp.Entries[1].Category {
+		t.Fatalf("expected ascending categories, got %+v", logsResp.Entries)
+	}
+	rBadSort, bBadSort := authGet("/api/logs?sort_by=drop_table")
+	if rBadSort.StatusCode != http.StatusBadRequest || !strings.Contains(string(bBadSort), `"invalid_sort"`) {
+		t.Fatalf("bad sort_by = %d body=%s", rBadSort.StatusCode, bBadSort)
+	}
+	rBadDir, bBadDir := authGet("/api/logs?sort_dir=sideways")
+	if rBadDir.StatusCode != http.StatusBadRequest || !strings.Contains(string(bBadDir), `"invalid_sort"`) {
+		t.Fatalf("bad sort_dir = %d body=%s", rBadDir.StatusCode, bBadDir)
+	}
+}

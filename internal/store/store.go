@@ -17,7 +17,7 @@ type Store struct {
 }
 
 // Open initializes the SQLite database at path, applies WAL/foreign-key PRAGMAs,
-// and runs idempotent schema migrations creating all 13 tables and indexes.
+// and runs idempotent schema migrations creating all 14 tables and indexes.
 func Open(ctx context.Context, path string) (*Store, error) {
 	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
 		dir := filepath.Dir(path)
@@ -213,6 +213,15 @@ func (s *Store) migrate(ctx context.Context) error {
 			first_seen INTEGER NOT NULL DEFAULT 0,
 			last_seen  INTEGER NOT NULL DEFAULT 0
 		);`,
+		`CREATE TABLE IF NOT EXISTS client_ip_history (
+			mac        TEXT    NOT NULL,
+			ip         TEXT    NOT NULL,
+			first_seen INTEGER NOT NULL,
+			last_seen  INTEGER NOT NULL,
+			PRIMARY KEY (mac, ip)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_client_ip_history_mac_last_seen
+			ON client_ip_history (mac, last_seen DESC);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -239,6 +248,16 @@ func (s *Store) migrate(ctx context.Context) error {
 		GROUP BY UPPER(mac)
 	`); err != nil {
 		return fmt.Errorf("store: backfill client_state: %w", err)
+	}
+	// One-time idempotent backfill of client_ip_history from client_events.
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO client_ip_history (mac, ip, first_seen, last_seen)
+		SELECT UPPER(mac), ip, MIN(ts), MAX(ts)
+		FROM client_events
+		WHERE mac != '' AND ip != ''
+		GROUP BY UPPER(mac), ip
+	`); err != nil {
+		return fmt.Errorf("store: backfill client_ip_history: %w", err)
 	}
 	return nil
 }

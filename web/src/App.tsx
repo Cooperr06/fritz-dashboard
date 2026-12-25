@@ -26,11 +26,20 @@ const SystemLogsPage = lazy(() =>
 const TelephonySmartHomePage = lazy(() =>
   import('./pages/TelephonySmartHomePage').then((m) => ({ default: m.TelephonySmartHomePage })),
 );
+const DevicesPage = lazy(() =>
+  import('./pages/DevicesPage').then((m) => ({ default: m.DevicesPage })),
+);
 const DeviceDetailPage = lazy(() =>
   import('./pages/DeviceDetailPage').then((m) => ({ default: m.DeviceDetailPage })),
 );
 
-const DEVICE_ROUTE_PREFIX = '/network/device/';
+const DEVICE_ROUTE_PREFIX = '/devices/';
+const LEGACY_DEVICE_ROUTE_PREFIX = '/network/device/';
+
+interface ScrollSectionState {
+  section: string;
+  seq: number;
+}
 
 interface ParsedRoute {
   navPath: RoutePath;
@@ -41,19 +50,36 @@ const VALID_ROUTES = new Set<RoutePath>([
   '/',
   '/internet',
   '/network',
+  '/devices',
   '/wifi',
   '/system',
   '/telephony',
 ]);
 
+function parseHashSection(hash: string): string | null {
+  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    return decodeURIComponent(trimmed) || null;
+  } catch {
+    return trimmed;
+  }
+}
+
 function parseRoute(pathname: string): ParsedRoute {
-  if (pathname.startsWith(DEVICE_ROUTE_PREFIX)) {
-    const rawMac = pathname.slice(DEVICE_ROUTE_PREFIX.length);
+  const prefix = pathname.startsWith(DEVICE_ROUTE_PREFIX)
+    ? DEVICE_ROUTE_PREFIX
+    : pathname.startsWith(LEGACY_DEVICE_ROUTE_PREFIX)
+      ? LEGACY_DEVICE_ROUTE_PREFIX
+      : null;
+  if (prefix) {
+    const rawMac = pathname.slice(prefix.length);
     if (rawMac.trim() !== '') {
       try {
-        return { navPath: '/network', deviceMac: decodeURIComponent(rawMac).toUpperCase() };
+        return { navPath: '/devices', deviceMac: decodeURIComponent(rawMac).trim().toUpperCase() };
       } catch {
-        return { navPath: '/network', deviceMac: rawMac.toUpperCase() };
+        return { navPath: '/devices', deviceMac: rawMac.trim().toUpperCase() };
       }
     }
   }
@@ -69,6 +95,10 @@ export function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [route, setRoute] = useState<ParsedRoute>(() => parseRoute(window.location.pathname));
+  const [scrollSection, setScrollSection] = useState<ScrollSectionState | null>(() => {
+    const section = parseHashSection(window.location.hash);
+    return section ? { section, seq: 1 } : null;
+  });
   const [range, setRange] = useState<TimeRange>('24h');
   const [deviceBadge, setDeviceBadge] = useState<{
     model: string;
@@ -76,10 +106,17 @@ export function App() {
     updateAvailable: boolean;
   } | null>(null);
 
-  const navigate = useCallback((path: RoutePath) => {
+  const navigate = useCallback((path: RoutePath, section?: string) => {
     setRoute({ navPath: path, deviceMac: null });
-    if (window.location.pathname !== path) {
-      window.history.pushState(null, '', path);
+    const nextHash = section ? `#${encodeURIComponent(section)}` : '';
+    const nextUrl = `${path}${nextHash}`;
+    if (window.location.pathname !== path || window.location.hash !== nextHash) {
+      window.history.pushState(null, '', nextUrl);
+    }
+    if (section) {
+      setScrollSection((prev) => ({ section, seq: (prev?.seq ?? 0) + 1 }));
+    } else {
+      setScrollSection(null);
     }
   }, []);
 
@@ -87,8 +124,9 @@ export function App() {
     const norm = mac.trim().toUpperCase();
     if (!norm) return;
     const urlPath = `${DEVICE_ROUTE_PREFIX}${encodeURIComponent(norm)}`;
-    setRoute({ navPath: '/network', deviceMac: norm });
-    if (window.location.pathname !== urlPath) {
+    setRoute({ navPath: '/devices', deviceMac: norm });
+    setScrollSection(null);
+    if (window.location.pathname !== urlPath || window.location.hash !== '') {
       window.history.pushState(null, '', urlPath);
     }
   }, []);
@@ -97,6 +135,8 @@ export function App() {
   useEffect(() => {
     const onPopState = () => {
       setRoute(parseRoute(window.location.pathname));
+      const section = parseHashSection(window.location.hash);
+      setScrollSection((prev) => (section ? { section, seq: (prev?.seq ?? 0) + 1 } : null));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -208,10 +248,13 @@ export function App() {
           setUser(authenticatedUser);
           const parsed = parseRoute(window.location.pathname);
           setRoute(parsed);
+          const section = parseHashSection(window.location.hash);
+          setScrollSection((prev) => (section ? { section, seq: (prev?.seq ?? 0) + 1 } : null));
           const canonical = parsed.deviceMac
             ? `${DEVICE_ROUTE_PREFIX}${encodeURIComponent(parsed.deviceMac)}`
-            : parsed.navPath;
-          if (window.location.pathname !== canonical) {
+            : `${parsed.navPath}${window.location.hash}`;
+          const current = `${window.location.pathname}${window.location.hash}`;
+          if (current !== canonical) {
             window.history.replaceState(null, '', canonical);
           }
         }}
@@ -238,8 +281,10 @@ export function App() {
           <DeviceDetailPage
             mac={route.deviceMac}
             revisions={stream.revisions}
-            onBack={() => navigate('/network')}
+            onBack={() => navigate('/devices')}
             onOpenDevice={openDevice}
+            onOpenNetwork={() => navigate('/network')}
+            onOpenWifi={() => navigate('/wifi')}
             onOpenInternet={() => navigate('/internet')}
             onOpenSystem={() => navigate('/system')}
           />
@@ -258,6 +303,14 @@ export function App() {
             theme={theme}
             revisions={stream.revisions}
             onNavigate={navigate}
+            onOpenDevice={openDevice}
+            scrollSection={scrollSection}
+          />
+        ) : route.navPath === '/devices' ? (
+          <DevicesPage
+            revisions={stream.revisions}
+            onOpenDevice={openDevice}
+            onNavigate={navigate}
           />
         ) : route.navPath === '/network' ? (
           <NetworkMeshPage
@@ -275,7 +328,12 @@ export function App() {
             onOpenDevice={openDevice}
           />
         ) : route.navPath === '/system' ? (
-          <SystemLogsPage range={range} theme={theme} revisions={stream.revisions} />
+          <SystemLogsPage
+            range={range}
+            theme={theme}
+            revisions={stream.revisions}
+            scrollSection={scrollSection}
+          />
         ) : (
           <TelephonySmartHomePage revisions={stream.revisions} />
         )}

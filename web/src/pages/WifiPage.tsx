@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Radio, Search, Wifi } from 'lucide-react';
+import { Radio, Wifi } from 'lucide-react';
 import type { EChartsCoreOption } from 'echarts/core';
 import { api } from '../api/client';
 import type { StreamRevisions } from '../api/useEventStream';
-import type { TimeRange, WifiResponse } from '../types/api';
+import type { TimeRange, WifiResponse, WifiStation } from '../types/api';
+import { bucketLabelForRange, bucketTimeSeries } from '../utils/chartBuckets';
 import { formatNumber, formatShortTime, normalizeBandLabel } from '../utils/format';
+import { ipv4ToNumber } from '../utils/table';
 import type { ThemeMode } from '../utils/theme';
-import { chartThemeTokens, EChart } from '../components/EChart';
+import { chartThemeTokens, EChart, timeSeriesDataZoom } from '../components/EChart';
+import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { SignalBars } from '../components/SignalBars';
 import {
   Card,
@@ -24,12 +27,24 @@ interface WifiPageProps {
   onOpenDevice: (mac: string) => void;
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function average(values: number[]): number {
+  if (values.length === 0) return 0;
+  return values.reduce((acc, v) => acc + v, 0) / values.length;
+}
+
 export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProps) {
   const [data, setData] = useState<WifiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [bandFilter, setBandFilter] = useState<string>('all');
-  const [search, setSearch] = useState('');
 
   const load = useCallback(
     async (signal?: AbortSignal, background = false) => {
@@ -68,22 +83,120 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
     };
   }, [load, revSum]);
 
+  const bucketedAssociations = useMemo(() => {
+    const series = data?.associations_series ?? [];
+    return bucketTimeSeries(
+      series,
+      range,
+      (p) => p.ts,
+      (bucketTs, group) => ({
+        ts: bucketTs,
+        band_24: Math.round(average(group.map((g) => g.band_24))),
+        band_5: Math.round(average(group.map((g) => g.band_5))),
+        band_6: Math.round(average(group.map((g) => g.band_6))),
+        guest: Math.round(average(group.map((g) => g.guest))),
+      }),
+    );
+  }, [data?.associations_series, range]);
+
   const associationsOption = useMemo<EChartsCoreOption>(() => {
     const tokens = chartThemeTokens(theme);
-    const series = data?.associations_series ?? [];
+    const radios = data?.radios ?? [];
+    const showBand6 =
+      radios.some((r) => r.band.toLowerCase().includes('6')) ||
+      bucketedAssociations.some((p) => p.band_6 > 0);
+    const showGuest =
+      radios.some((r) => r.band.toLowerCase().includes('guest')) ||
+      bucketedAssociations.some((p) => p.guest > 0);
+
+    const seriesList: Array<Record<string, unknown>> = [
+      {
+        name: '2.4 GHz',
+        type: 'bar',
+        stack: 'wifi',
+        barMaxWidth: 28,
+        itemStyle: { color: tokens.cyan },
+        data: bucketedAssociations.map((p) => p.band_24),
+      },
+      {
+        name: '5 GHz',
+        type: 'bar',
+        stack: 'wifi',
+        barMaxWidth: 28,
+        itemStyle: { color: tokens.emerald },
+        data: bucketedAssociations.map((p) => p.band_5),
+      },
+    ];
+    if (showBand6) {
+      seriesList.push({
+        name: '6 GHz',
+        type: 'bar',
+        stack: 'wifi',
+        barMaxWidth: 28,
+        itemStyle: { color: tokens.violet },
+        data: bucketedAssociations.map((p) => p.band_6),
+      });
+    }
+    if (showGuest) {
+      seriesList.push({
+        name: 'Guest',
+        type: 'bar',
+        stack: 'wifi',
+        barMaxWidth: 28,
+        itemStyle: { color: tokens.amber },
+        data: bucketedAssociations.map((p) => p.guest),
+      });
+    }
+
     return {
-      grid: { top: 38, right: 20, bottom: 28, left: 48 },
+      grid: { top: 38, right: 20, bottom: 48, left: 48 },
+      dataZoom: timeSeriesDataZoom(tokens),
       tooltip: {
         trigger: 'axis',
+        axisPointer: { type: 'shadow' },
         backgroundColor: tokens.tooltipBg,
         borderColor: tokens.tooltipBorder,
         textStyle: { color: tokens.tooltipText, fontSize: 12 },
+        formatter: (params: unknown) => {
+          const items = Array.isArray(params)
+            ? (params as Array<{
+                axisValueLabel?: string;
+                seriesName?: string;
+                value?: number;
+                color?: string;
+              }>)
+            : [];
+          if (items.length === 0) return '';
+          const header = escapeHtml(String(items[0]?.axisValueLabel ?? ''));
+          let total = 0;
+          const rows = items.map((it) => {
+            const val = typeof it.value === 'number' && Number.isFinite(it.value) ? it.value : 0;
+            total += val;
+            const color = escapeHtml(String(it.color ?? tokens.muted));
+            const name = escapeHtml(String(it.seriesName ?? ''));
+            return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:2px;">
+              <span style="display:inline-flex;align-items:center;gap:6px;">
+                <span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${color};"></span>
+                <span>${name}</span>
+              </span>
+              <span style="font-variant-numeric:tabular-nums;">${val}</span>
+            </div>`;
+          });
+          return `<div style="font-size:12px;">
+            <div style="font-weight:600;margin-bottom:4px;">${header}</div>
+            ${rows.join('')}
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:6px;padding-top:4px;border-top:1px solid ${tokens.tooltipBorder};font-weight:700;">
+              <span>Total Wi-Fi</span>
+              <span style="font-variant-numeric:tabular-nums;">${total}</span>
+            </div>
+          </div>`;
+        },
       },
       legend: { top: 0, textStyle: { color: tokens.muted, fontSize: 11 } },
       xAxis: {
         type: 'category',
-        boundaryGap: false,
-        data: series.map((p) => formatShortTime(p.ts, range)),
+        boundaryGap: true,
+        data: bucketedAssociations.map((p) => formatShortTime(p.ts, range)),
         axisLine: { lineStyle: { color: tokens.axisLine } },
         axisLabel: { color: tokens.muted, fontSize: 11 },
       },
@@ -93,50 +206,9 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
         axisLabel: { color: tokens.muted, fontSize: 11 },
         splitLine: { lineStyle: { color: tokens.splitLine } },
       },
-      series: [
-        {
-          name: '2.4 GHz',
-          type: 'line',
-          stack: 'total',
-          showSymbol: false,
-          areaStyle: { opacity: 0.35 },
-          lineStyle: { color: tokens.cyan, width: 1.8 },
-          itemStyle: { color: tokens.cyan },
-          data: series.map((p) => p.band_24),
-        },
-        {
-          name: '5 GHz',
-          type: 'line',
-          stack: 'total',
-          showSymbol: false,
-          areaStyle: { opacity: 0.35 },
-          lineStyle: { color: tokens.emerald, width: 1.8 },
-          itemStyle: { color: tokens.emerald },
-          data: series.map((p) => p.band_5),
-        },
-        {
-          name: '6 GHz',
-          type: 'line',
-          stack: 'total',
-          showSymbol: false,
-          areaStyle: { opacity: 0.35 },
-          lineStyle: { color: tokens.violet, width: 1.8 },
-          itemStyle: { color: tokens.violet },
-          data: series.map((p) => p.band_6),
-        },
-        {
-          name: 'Guest',
-          type: 'line',
-          stack: 'total',
-          showSymbol: false,
-          areaStyle: { opacity: 0.35 },
-          lineStyle: { color: tokens.amber, width: 1.5, type: 'dashed' },
-          itemStyle: { color: tokens.amber },
-          data: series.map((p) => p.guest),
-        },
-      ],
+      series: seriesList,
     };
-  }, [data?.associations_series, range, theme]);
+  }, [bucketedAssociations, data?.radios, range, theme]);
 
   const availableBands = useMemo(() => {
     const set = new Set<string>();
@@ -154,18 +226,95 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
 
   const filteredStations = useMemo(() => {
     const list = data?.stations ?? [];
-    const q = search.trim().toLowerCase();
-    return list.filter((s) => {
-      if (bandFilter !== 'all' && normalizeBandLabel(s.band) !== bandFilter) return false;
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.mac.toLowerCase().includes(q) ||
-        s.ip.toLowerCase().includes(q) ||
-        s.band.toLowerCase().includes(q)
-      );
-    });
-  }, [data?.stations, bandFilter, search]);
+    if (bandFilter === 'all') return list;
+    return list.filter((s) => normalizeBandLabel(s.band) === bandFilter);
+  }, [data?.stations, bandFilter]);
+
+  const stationColumns = useMemo<DataTableColumn<WifiStation>[]>(
+    () => [
+      {
+        key: 'name',
+        label: 'Hostname / MAC',
+        sortValue: (st) => st.name || st.mac || '',
+        searchValue: (st) => `${st.name} ${st.mac}`,
+        render: (st) => (
+          <>
+            {st.mac ? (
+              <button
+                type="button"
+                onClick={() => onOpenDevice(st.mac)}
+                className="cursor-pointer text-left font-medium text-cyan-700 hover:underline dark:text-cyan-300"
+              >
+                {st.name || 'Unnamed station'}
+              </button>
+            ) : (
+              <div className="font-medium text-slate-900 dark:text-slate-100">
+                {st.name || 'Unnamed station'}
+              </div>
+            )}
+            <div className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+              {st.mac}
+            </div>
+          </>
+        ),
+      },
+      {
+        key: 'band',
+        label: 'Band',
+        sortValue: (st) => normalizeBandLabel(st.band),
+        searchValue: (st) => `${st.band} ${normalizeBandLabel(st.band)}`,
+        render: (st) => <StatusPill tone="emerald">{normalizeBandLabel(st.band)}</StatusPill>,
+      },
+      {
+        key: 'signal',
+        label: 'Signal Quality',
+        sortValue: (st) => (st.signal_percent > 0 ? st.signal_percent : null),
+        searchValue: (st) =>
+          st.signal_percent > 0
+            ? `${st.signal_percent}%${st.signal_dbm !== null && st.signal_dbm !== 0 ? ` ${st.signal_dbm} dBm` : ''}`
+            : '',
+        render: (st) =>
+          st.signal_percent > 0 ? (
+            <div className="flex items-center gap-2 font-mono tabular-nums">
+              <SignalBars percent={st.signal_percent} />
+              <span>{st.signal_percent}%</span>
+              {st.signal_dbm !== null && st.signal_dbm !== 0 && st.signal_percent > 0 ? (
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  ({st.signal_dbm} dBm)
+                </span>
+              ) : null}
+            </div>
+          ) : (
+            <span className="font-mono text-slate-400 dark:text-slate-500">—</span>
+          ),
+      },
+      {
+        key: 'rx_mbps',
+        label: 'RX Rate',
+        sortValue: (st) => (st.rx_mbps > 0 ? st.rx_mbps : null),
+        searchValue: (st) => (st.rx_mbps > 0 ? `${st.rx_mbps} Mbit/s` : ''),
+        cellClassName: 'font-mono tabular-nums whitespace-nowrap',
+        render: (st) => (st.rx_mbps > 0 ? `${st.rx_mbps} Mbit/s` : '—'),
+      },
+      {
+        key: 'tx_mbps',
+        label: 'TX Rate',
+        sortValue: (st) => (st.tx_mbps > 0 ? st.tx_mbps : null),
+        searchValue: (st) => (st.tx_mbps > 0 ? `${st.tx_mbps} Mbit/s` : ''),
+        cellClassName: 'font-mono tabular-nums whitespace-nowrap',
+        render: (st) => (st.tx_mbps > 0 ? `${st.tx_mbps} Mbit/s` : '—'),
+      },
+      {
+        key: 'ip',
+        label: 'IP Address',
+        sortValue: (st) => ipv4ToNumber(st.ip),
+        searchValue: (st) => st.ip || '',
+        cellClassName: 'font-mono tabular-nums whitespace-nowrap',
+        render: (st) => st.ip || '—',
+      },
+    ],
+    [onOpenDevice],
+  );
 
   if (loading && !data) {
     return <PageSkeleton cards={3} charts={1} />;
@@ -290,129 +439,54 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
       <Card>
         <CardHeader
           title="Associations Over Time"
-          subtitle={`Connected Wi-Fi stations by band (${range})`}
+          subtitle={`Connected Wi-Fi stations by band (${range} · ${bucketLabelForRange(range)} buckets)`}
           icon={<Radio className="h-4 w-4" />}
         />
         <div className="p-4">
-          {data.associations_series.length === 0 ? (
+          {bucketedAssociations.length === 0 ? (
             <EmptyState compact title="No association history available in selected range" />
           ) : (
-            <EChart option={associationsOption} height={240} />
+            <EChart option={associationsOption} height={255} />
           )}
         </div>
       </Card>
 
       {/* Connected Wi-Fi Stations Table */}
-      <Card>
-        <CardHeader
-          title="Connected Wi-Fi Stations"
-          subtitle={`${filteredStations.length} stations shown`}
-          action={
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search station, IP, MAC…"
-                className="w-52 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none sm:w-64 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-          }
-        />
-
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
-          {availableBands.map((b) => {
-            const value = b === 'All' ? 'all' : b;
-            const active = bandFilter === value;
-            return (
-              <button
-                key={b}
-                type="button"
-                onClick={() => setBandFilter(value)}
-                className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition ${
-                  active
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800'
-                }`}
-              >
-                {b}
-              </button>
-            );
-          })}
-        </div>
-
-        {filteredStations.length === 0 ? (
-          <EmptyState compact title="No Wi-Fi stations match the current filter" />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 bg-slate-100 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:bg-slate-800/70 dark:text-slate-400">
-                <tr>
-                  <th className="px-5 py-2.5">Hostname / MAC</th>
-                  <th className="px-4 py-2.5">Band</th>
-                  <th className="px-4 py-2.5">Signal Quality</th>
-                  <th className="px-4 py-2.5">RX Rate</th>
-                  <th className="px-4 py-2.5">TX Rate</th>
-                  <th className="px-5 py-2.5">IP Address</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {filteredStations.map((st) => (
-                  <tr
-                    key={`${st.mac}-${st.band}`}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                  >
-                    <td className="px-5 py-2.5">
-                      {st.mac ? (
-                        <button
-                          type="button"
-                          onClick={() => onOpenDevice(st.mac)}
-                          className="cursor-pointer text-left font-medium text-cyan-700 hover:underline dark:text-cyan-300"
-                        >
-                          {st.name || 'Unnamed station'}
-                        </button>
-                      ) : (
-                        <div className="font-medium text-slate-900 dark:text-slate-100">
-                          {st.name || 'Unnamed station'}
-                        </div>
-                      )}
-                      <div className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                        {st.mac}
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <StatusPill tone="emerald">{normalizeBandLabel(st.band)}</StatusPill>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      {st.signal_percent > 0 ? (
-                        <div className="flex items-center gap-2 font-mono tabular-nums">
-                          <SignalBars percent={st.signal_percent} />
-                          <span>{st.signal_percent}%</span>
-                          {st.signal_dbm !== null && st.signal_dbm !== 0 && st.signal_percent > 0 ? (
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                              ({st.signal_dbm} dBm)
-                            </span>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <span className="font-mono text-slate-400 dark:text-slate-500">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono tabular-nums">
-                      {st.rx_mbps > 0 ? `${st.rx_mbps} Mbit/s` : '—'}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono tabular-nums">
-                      {st.tx_mbps > 0 ? `${st.tx_mbps} Mbit/s` : '—'}
-                    </td>
-                    <td className="px-5 py-2.5 font-mono tabular-nums">{st.ip || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <DataTable
+        title="Connected Wi-Fi Stations"
+        subtitle={`${data.stations.length} stations connected`}
+        searchPlaceholder="Search station, band, signal, IP…"
+        rows={filteredStations}
+        columns={stationColumns}
+        rowKey={(st) => `${st.mac}-${st.band}`}
+        defaultSort={{ key: 'signal', dir: 'desc' }}
+        onRowClick={(st) => {
+          if (st.mac) onOpenDevice(st.mac);
+        }}
+        emptyTitle="No Wi-Fi stations match the current filter"
+        filterBar={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {availableBands.map((b) => {
+              const value = b === 'All' ? 'all' : b;
+              const active = bandFilter === value;
+              return (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => setBandFilter(value)}
+                  className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition ${
+                    active
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {b}
+                </button>
+              );
+            })}
           </div>
-        )}
-      </Card>
+        }
+      />
     </div>
   );
 }

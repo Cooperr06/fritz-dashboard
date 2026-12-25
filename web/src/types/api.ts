@@ -147,6 +147,8 @@ export interface InternetResponse {
     internal_port: number;
     description: string;
     lease_duration: number;
+    device_mac?: string;
+    device_name?: string;
   }>;
   wan_history: Array<{
     ts: number;
@@ -447,10 +449,50 @@ export interface DeviceMeshLinkInfo {
   signal_percent?: number | null;
 }
 
+export interface DeviceIPHistoryEntry {
+  ip: string;
+  first_seen: number;
+  last_seen: number;
+  current: boolean;
+}
+
+export interface DeviceMeshPathHop {
+  from: DeviceMeshPeer;
+  to: DeviceMeshPeer;
+  type: string;
+  band: string;
+  rx_mbps: number;
+  tx_mbps: number;
+  signal_percent?: number | null;
+}
+
+export interface DevicesListHost extends NetworkHost {
+  via_name?: string;
+  via_mac?: string;
+  via_role?: string;
+  hop_count?: number;
+  effective_rx_mbps?: number;
+  effective_tx_mbps?: number;
+}
+
+export interface DevicesResponse {
+  hosts: DevicesListHost[];
+  summary: {
+    total: number;
+    active: number;
+    offline: number;
+    lan: number;
+    wifi: number;
+    guest: number;
+    vpn: number;
+  };
+}
+
 export interface DeviceDetailResponse {
   mac: string;
   host: NetworkHost | null;
   station: WifiStation | null;
+  ip_history?: DeviceIPHistoryEntry[];
   mesh: {
     in_mesh: boolean;
     node_id: string;
@@ -461,6 +503,10 @@ export interface DeviceDetailResponse {
     parent: DeviceMeshPeer | null;
     link: DeviceMeshLinkInfo | null;
     children: DeviceMeshChild[];
+    path?: DeviceMeshPathHop[];
+    hop_count?: number;
+    effective_rx_mbps?: number;
+    effective_tx_mbps?: number;
   };
   port_mappings: Array<{
     enabled: boolean;
@@ -470,6 +516,8 @@ export interface DeviceDetailResponse {
     internal_port: number;
     description: string;
     lease_duration: number;
+    device_mac?: string;
+    device_name?: string;
   }>;
   transitions: Array<{
     ts: number;

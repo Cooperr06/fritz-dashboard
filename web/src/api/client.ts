@@ -2,6 +2,7 @@ import type {
   ApiErrorBody,
   AuthUser,
   DeviceDetailResponse,
+  DevicesResponse,
   DslResponse,
   InternetResponse,
   LogCategory,
@@ -174,6 +175,10 @@ export const api = {
     });
   },
 
+  devices(signal?: AbortSignal, background = false): Promise<DevicesResponse> {
+    return request<DevicesResponse>('/api/devices', { signal, background });
+  },
+
   wifi(range: TimeRange, signal?: AbortSignal, background = false): Promise<WifiResponse> {
     return request<WifiResponse>(`/api/wifi?range=${encodeURIComponent(range)}`, {
       signal,
@@ -189,7 +194,14 @@ export const api = {
   },
 
   logs(
-    params: { category: LogCategory; q: string; limit: number; offset: number },
+    params: {
+      category: LogCategory;
+      q: string;
+      limit: number;
+      offset: number;
+      sort_by?: 'ts' | 'category' | 'message';
+      sort_dir?: 'asc' | 'desc';
+    },
     signal?: AbortSignal,
     background = false,
   ): Promise<LogsResponse> {
@@ -199,6 +211,12 @@ export const api = {
       limit: String(params.limit),
       offset: String(params.offset),
     });
+    if (params.sort_by) {
+      query.set('sort_by', params.sort_by);
+    }
+    if (params.sort_dir) {
+      query.set('sort_dir', params.sort_dir);
+    }
     return request<LogsResponse>(`/api/logs?${query.toString()}`, { signal, background });
   },
 

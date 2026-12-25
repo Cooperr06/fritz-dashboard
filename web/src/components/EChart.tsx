@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import * as echarts from 'echarts/core';
 import { BarChart, LineChart } from 'echarts/charts';
 import {
+  DataZoomComponent,
   GridComponent,
   LegendComponent,
   TooltipComponent,
@@ -13,6 +14,7 @@ import type { ThemeMode } from '../utils/theme';
 echarts.use([
   LineChart,
   BarChart,
+  DataZoomComponent,
   GridComponent,
   TooltipComponent,
   LegendComponent,
@@ -85,6 +87,58 @@ export function chartThemeTokens(theme: ThemeMode): ChartThemeTokens {
   };
 }
 
+export function timeSeriesDataZoom(tokens: ChartThemeTokens) {
+  return [
+    {
+      type: 'inside' as const,
+      xAxisIndex: 0,
+      filterMode: 'none' as const,
+      zoomOnMouseWheel: 'shift' as const,
+      moveOnMouseMove: true,
+      moveOnMouseWheel: false,
+    },
+    {
+      type: 'slider' as const,
+      xAxisIndex: 0,
+      filterMode: 'none' as const,
+      height: 18,
+      bottom: 4,
+      borderColor: tokens.axisLine,
+      backgroundColor: 'transparent',
+      fillerColor: tokens.cyanSoft,
+      handleStyle: { color: tokens.cyan, borderColor: tokens.cyan },
+      moveHandleStyle: { color: tokens.muted },
+      textStyle: { color: tokens.muted, fontSize: 10 },
+      showDetail: false,
+    },
+  ];
+}
+
+function stripDataZoomRangeItem(item: unknown): unknown {
+  if (!item || typeof item !== 'object') return item;
+  const { start: _s, end: _e, startValue: _sv, endValue: _ev, ...rest } = item as Record<
+    string,
+    unknown
+  >;
+  return rest;
+}
+
+function stripDataZoomRange(dataZoom: unknown): unknown {
+  if (Array.isArray(dataZoom)) {
+    return dataZoom.map(stripDataZoomRangeItem);
+  }
+  return stripDataZoomRangeItem(dataZoom);
+}
+
+function withoutAnimation(opt: EChartsCoreOption): EChartsCoreOption {
+  return {
+    ...opt,
+    animation: false,
+    animationDuration: 0,
+    animationDurationUpdate: 0,
+  };
+}
+
 interface EChartProps {
   option: EChartsCoreOption;
   className?: string;
@@ -149,11 +203,18 @@ export function EChart({ option, className = '', height = 260 }: EChartProps) {
       const sig = optionSignature(option);
       const shouldReset = !hasRenderedRef.current || prevSignatureRef.current !== sig;
       if (shouldReset) {
-        chart.setOption(option, { notMerge: true, lazyUpdate: true });
+        const nextOption = hasRenderedRef.current ? withoutAnimation(option) : option;
+        chart.setOption(nextOption, { notMerge: true, lazyUpdate: true });
         hasRenderedRef.current = true;
         prevSignatureRef.current = sig;
       } else {
-        chart.setOption(option, { notMerge: false, replaceMerge: ['series'], lazyUpdate: true });
+        const base = withoutAnimation(option);
+        const rawOpt = base as Record<string, unknown>;
+        const nextOption: EChartsCoreOption =
+          rawOpt.dataZoom !== undefined
+            ? { ...base, dataZoom: stripDataZoomRange(rawOpt.dataZoom) }
+            : base;
+        chart.setOption(nextOption, { notMerge: false, lazyUpdate: true });
       }
     } catch {
       // Guard against transient malformed series updates without crashing the view.

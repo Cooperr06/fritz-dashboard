@@ -18,6 +18,7 @@ type APIStore interface {
 	GetLatestDSL(ctx context.Context) (*store.DSLSample, error)
 	GetLatestResource(ctx context.Context) (*store.BoxResourceSample, error)
 	QueryDeviceLogs(ctx context.Context, category, query string, limit, offset int) ([]store.DeviceLogRow, int, error)
+	QueryDeviceLogsSorted(ctx context.Context, category, query, sortBy, sortDir string, limit, offset int) ([]store.DeviceLogRow, int, error)
 	GetRecentWANEvents(ctx context.Context, limit int) ([]store.WANEvent, error)
 	QueryTrafficSeries(ctx context.Context, fromTS, toTS int64) ([]store.TrafficPoint, string, error)
 	QueryDailyVolume(ctx context.Context, fromTS, toTS int64) ([]store.DailyVolume, error)
@@ -28,6 +29,7 @@ type APIStore interface {
 	QueryWLANAssociationsSeries(ctx context.Context, fromTS, toTS int64) ([]store.WLANAssociationPoint, error)
 	QueryResourceSeries(ctx context.Context, fromTS, toTS int64) ([]store.BoxResourceSample, error)
 	GetClientEventsByMAC(ctx context.Context, mac string, limit int) ([]store.ClientEvent, error)
+	GetClientIPHistory(ctx context.Context, mac string, sinceTS int64, limit int) ([]store.ClientIPHistoryEntry, error)
 }
 
 // CollectorStatus exposes read-only collector tier health and feature availability.

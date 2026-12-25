@@ -150,3 +150,11 @@ type ClientState struct {
 	FirstSeen int64
 	LastSeen  int64
 }
+
+// ClientIPHistoryEntry represents a cached IP address observed for a MAC.
+type ClientIPHistoryEntry struct {
+	IP        string `json:"ip"`
+	FirstSeen int64  `json:"first_seen"`
+	LastSeen  int64  `json:"last_seen"`
+	Current   bool   `json:"current"`
+}

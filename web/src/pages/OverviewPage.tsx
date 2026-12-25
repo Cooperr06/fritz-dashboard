@@ -43,7 +43,7 @@ interface OverviewPageProps {
   latestTraffic: TrafficEventPayload | null;
   trafficHistory: TrafficEventPayload[];
   revisions: StreamRevisions;
-  onNavigate: (path: RoutePath) => void;
+  onNavigate: (path: RoutePath, section?: string) => void;
   onDeviceInfo?: (info: { model: string; fritzOs: string; updateAvailable: boolean }) => void;
 }
 
@@ -157,7 +157,6 @@ export function OverviewPage({
       const { divisor, unit } = trafficAxisUnit(maxVal);
 
       return {
-        animationDuration: 220,
         grid: { top: 36, right: 20, bottom: 28, left: 62 },
         tooltip: {
           trigger: 'axis',
@@ -250,7 +249,6 @@ export function OverviewPage({
     const { divisor, unit } = trafficAxisUnit(maxVal);
 
     return {
-      animationDuration: 220,
       grid: { top: 44, right: 20, bottom: 28, left: 62 },
       tooltip: {
         trigger: 'axis',
@@ -423,7 +421,7 @@ export function OverviewPage({
         <Card className="transition hover:border-cyan-500/40">
           <button
             type="button"
-            onClick={() => onNavigate('/network')}
+            onClick={() => onNavigate('/devices')}
             className="w-full cursor-pointer p-5 text-left"
           >
             <div className="flex items-center justify-between">
@@ -472,72 +470,90 @@ export function OverviewPage({
 
         {/* 4. DSL Sync & SNR or Box CPU/RAM/Temp Fallback */}
         {data.dsl.available ? (
-          <Card className="p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
-                DSL Sync &amp; SNR
-              </span>
-              <Router className="h-4 w-4 text-slate-400" />
-            </div>
-            <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-base font-semibold tabular-nums">
-              <span className="text-cyan-600 dark:text-cyan-400">
-                ↓ {formatKbps(data.dsl.down_sync_kbps)}
-              </span>
-              <span className="text-emerald-600 dark:text-emerald-400">
-                ↑ {formatKbps(data.dsl.up_sync_kbps)}
-              </span>
-            </div>
-            <div className="mt-3 flex items-center justify-between text-xs text-slate-500 tabular-nums dark:text-slate-400">
-              <span>SNR Down: {formatDb(data.dsl.snr_down_db)}</span>
-              <span>Up: {formatDb(data.dsl.snr_up_db)}</span>
-            </div>
+          <Card className="transition hover:border-cyan-500/40">
+            <button
+              type="button"
+              onClick={() => onNavigate('/internet', 'dsl')}
+              className="w-full cursor-pointer p-5 text-left"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                  DSL Sync &amp; SNR
+                </span>
+                <Router className="h-4 w-4 text-slate-400" />
+              </div>
+              <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-base font-semibold tabular-nums">
+                <span className="text-cyan-600 dark:text-cyan-400">
+                  ↓ {formatKbps(data.dsl.down_sync_kbps)}
+                </span>
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  ↑ {formatKbps(data.dsl.up_sync_kbps)}
+                </span>
+              </div>
+              <div className="mt-3 flex items-center justify-between text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                <span>SNR Down: {formatDb(data.dsl.snr_down_db)}</span>
+                <span>Up: {formatDb(data.dsl.snr_up_db)}</span>
+              </div>
+            </button>
           </Card>
         ) : data.system.available ? (
-          <Card className="p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
-                Box Resources
-              </span>
-              <Cpu className="h-4 w-4 text-slate-400" />
-            </div>
-            <div className="mt-3 grid grid-cols-3 gap-2 tabular-nums">
-              <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">CPU</div>
-                <div className="text-lg font-semibold text-cyan-600 dark:text-cyan-400">
-                  {data.system.cpu_percent !== null ? `${data.system.cpu_percent}%` : '—'}
+          <Card className="transition hover:border-cyan-500/40">
+            <button
+              type="button"
+              onClick={() => onNavigate('/system', 'resources')}
+              className="w-full cursor-pointer p-5 text-left"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                  Box Resources
+                </span>
+                <Cpu className="h-4 w-4 text-slate-400" />
+              </div>
+              <div className="mt-3 grid grid-cols-3 gap-2 tabular-nums">
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">CPU</div>
+                  <div className="text-lg font-semibold text-cyan-600 dark:text-cyan-400">
+                    {data.system.cpu_percent !== null ? `${data.system.cpu_percent}%` : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">RAM</div>
+                  <div className="text-lg font-semibold text-emerald-600 dark:text-emerald-400">
+                    {data.system.ram_percent !== null ? `${data.system.ram_percent}%` : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Temp</div>
+                  <div className="text-lg font-semibold text-amber-600 dark:text-amber-400">
+                    {data.system.temp_c !== null ? `${data.system.temp_c}°C` : '—'}
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">RAM</div>
-                <div className="text-lg font-semibold text-emerald-600 dark:text-emerald-400">
-                  {data.system.ram_percent !== null ? `${data.system.ram_percent}%` : '—'}
-                </div>
+              <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                Non-DSL uplink · System fallback
               </div>
-              <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">Temp</div>
-                <div className="text-lg font-semibold text-amber-600 dark:text-amber-400">
-                  {data.system.temp_c !== null ? `${data.system.temp_c}°C` : '—'}
-                </div>
-              </div>
-            </div>
-            <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-              Non-DSL uplink · System fallback
-            </div>
+            </button>
           </Card>
         ) : (
-          <Card className="p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
-                WAN Link Rate
-              </span>
-              <Router className="h-4 w-4 text-slate-400" />
-            </div>
-            <div className="mt-3 text-lg font-semibold text-slate-900 tabular-nums dark:text-slate-100">
-              {formatBps(effectiveDownBps)} / {formatBps(effectiveUpBps)}
-            </div>
-            <div className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-              Multicast: <span className="tabular-nums">{formatBps(latestTraffic?.mc_bps ?? data.traffic.mc_bps)}</span>
-            </div>
+          <Card className="transition hover:border-cyan-500/40">
+            <button
+              type="button"
+              onClick={() => onNavigate('/internet')}
+              className="w-full cursor-pointer p-5 text-left"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                  WAN Link Rate
+                </span>
+                <Router className="h-4 w-4 text-slate-400" />
+              </div>
+              <div className="mt-3 text-lg font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                {formatBps(effectiveDownBps)} / {formatBps(effectiveUpBps)}
+              </div>
+              <div className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+                Multicast: <span className="tabular-nums">{formatBps(latestTraffic?.mc_bps ?? data.traffic.mc_bps)}</span>
+              </div>
+            </button>
           </Card>
         )}
       </div>
@@ -546,26 +562,35 @@ export function OverviewPage({
       <Card>
         <CardHeader
           title="Live Online Monitor"
-          subtitle="Real-time throughput updated directly from the SSE stream"
+          subtitle="Adaptive polling: 10s while viewing · 60s when idle"
           icon={<Activity className="h-4 w-4" />}
           action={
-            <button
-              type="button"
-              onClick={() => setShowQos((prev) => !prev)}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                showQos
-                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
-                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
-              }`}
-              title={
-                hasQosData
-                  ? 'Toggle QoS priority breakdown'
-                  : 'QoS priority queues will display when reported by the router'
-              }
-            >
-              <Layers className="h-3.5 w-3.5" />
-              QoS Priority Stack
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowQos((prev) => !prev)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                  showQos
+                    ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                }`}
+                title={
+                  hasQosData
+                    ? 'Toggle QoS priority breakdown'
+                    : 'QoS priority queues will display when reported by the router'
+                }
+              >
+                <Layers className="h-3.5 w-3.5" />
+                QoS Priority Stack
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/internet')}
+                className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-cyan-600 hover:underline dark:text-cyan-400"
+              >
+                History <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           }
         />
         <div className="p-4">
@@ -671,21 +696,31 @@ export function OverviewPage({
             </div>
             <div>
               <dt className="text-xs text-slate-500 dark:text-slate-400">FRITZ!OS Version</dt>
-              <dd className="mt-1 flex flex-wrap items-center gap-2">
-                <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                  {data.device.fritz_os || '—'}
-                </span>
-                {data.device.update_available ? (
-                  <StatusPill tone="amber" dot>
-                    Update available
-                  </StatusPill>
-                ) : null}
+              <dd className="mt-1">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/system')}
+                  className="flex cursor-pointer flex-wrap items-center gap-2 rounded-md text-left font-mono font-medium text-slate-900 tabular-nums transition hover:text-cyan-700 hover:underline dark:text-slate-100 dark:hover:text-cyan-300"
+                >
+                  <span>{data.device.fritz_os || '—'}</span>
+                  {data.device.update_available ? (
+                    <StatusPill tone="amber" dot>
+                      Update available
+                    </StatusPill>
+                  ) : null}
+                </button>
               </dd>
             </div>
             <div>
               <dt className="text-xs text-slate-500 dark:text-slate-400">Router Uptime</dt>
-              <dd className="mt-1 font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                {formatDuration(data.device.uptime_seconds)}
+              <dd className="mt-1">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/system')}
+                  className="cursor-pointer font-mono font-medium text-slate-900 tabular-nums transition hover:text-cyan-700 hover:underline dark:text-slate-100 dark:hover:text-cyan-300"
+                >
+                  {formatDuration(data.device.uptime_seconds)}
+                </button>
               </dd>
             </div>
           </dl>
@@ -701,7 +736,7 @@ export function OverviewPage({
             action={
               <button
                 type="button"
-                onClick={() => onNavigate('/system')}
+                onClick={() => onNavigate('/system', 'logs')}
                 className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-cyan-600 hover:underline dark:text-cyan-400"
               >
                 All logs <ArrowRight className="h-3.5 w-3.5" />
@@ -736,7 +771,7 @@ export function OverviewPage({
             action={
               <button
                 type="button"
-                onClick={() => onNavigate('/internet')}
+                onClick={() => onNavigate('/internet', 'wan-history')}
                 className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-cyan-600 hover:underline dark:text-cyan-400"
               >
                 History <ArrowRight className="h-3.5 w-3.5" />

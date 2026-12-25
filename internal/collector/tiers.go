@@ -326,6 +326,7 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 
 	clientStates, _ := c.store.LoadClientStates(ctx)
 	activeMACs := make([]string, 0, len(rawHosts))
+	activeMACIPs := make(map[string]string, len(rawHosts))
 
 	var prevHostsSnapshot map[string]EnrichedHost
 	if wlanErr != nil {
@@ -358,6 +359,9 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 			}
 			if macUpper != "" {
 				activeMACs = append(activeMACs, macUpper)
+				if ip := strings.TrimSpace(h.IPAddress); ip != "" {
+					activeMACIPs[macUpper] = ip
+				}
 			}
 		} else {
 			firstSeen = cs.FirstSeen
@@ -473,6 +477,12 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 		if err := c.store.UpsertClientLastSeen(ctx, activeMACs, now); err != nil {
 			degraded = true
 			c.log.Warn("failed to persist client_state", "err", err)
+		}
+	}
+	if len(activeMACIPs) > 0 {
+		if err := c.store.UpsertClientIPs(ctx, activeMACIPs, now); err != nil {
+			degraded = true
+			c.log.Warn("failed to persist client_ip_history", "err", err)
 		}
 	}
 	if raw, err := json.Marshal(enriched); err == nil {

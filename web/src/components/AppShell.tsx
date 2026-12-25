@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Globe,
+  Laptop,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -20,7 +21,14 @@ import type { StreamStatus } from '../api/useEventStream';
 import type { ThemeMode } from '../utils/theme';
 import { StatusPill } from './StateBlocks';
 
-export type RoutePath = '/' | '/internet' | '/network' | '/wifi' | '/system' | '/telephony';
+export type RoutePath =
+  | '/'
+  | '/internet'
+  | '/network'
+  | '/devices'
+  | '/wifi'
+  | '/system'
+  | '/telephony';
 
 export interface NavItem {
   path: RoutePath;
@@ -33,6 +41,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { path: '/', label: 'Overview', title: 'Overview', icon: LayoutDashboard },
   { path: '/internet', label: 'Internet & DSL', title: 'Internet & DSL', icon: Globe },
   { path: '/network', label: 'Network & Mesh', title: 'Network & Mesh', icon: Network },
+  { path: '/devices', label: 'Devices', title: 'Devices', icon: Laptop },
   { path: '/wifi', label: 'Wi-Fi', title: 'Wi-Fi', icon: Wifi },
   { path: '/system', label: 'System & Logs', title: 'System & Logs', icon: Server },
   {
@@ -105,7 +114,9 @@ export function AppShell({
       ? 'Live'
       : streamStatus === 'reconnecting'
         ? 'Reconnecting'
-        : 'Connecting';
+        : streamStatus === 'paused'
+          ? 'Idle'
+          : 'Connecting';
 
   const sidebarContent = (
     <div className="flex h-full flex-col">
@@ -216,7 +227,12 @@ export function AppShell({
                 {pageTitleOverride ?? activeItem?.title ?? 'Overview'}
               </h1>
               {deviceBadge && (deviceBadge.model || deviceBadge.fritzOs) ? (
-                <span className="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 tabular-nums md:inline-flex dark:border-slate-700/80 dark:bg-slate-900 dark:text-slate-300">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/system')}
+                  className="hidden cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 tabular-nums transition hover:border-cyan-500/40 hover:text-cyan-700 md:inline-flex dark:border-slate-700/80 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-cyan-400/50 dark:hover:text-cyan-300"
+                  title="Open System & Logs"
+                >
                   <span>{deviceBadge.model || 'FRITZ!Box'}</span>
                   {deviceBadge.fritzOs ? (
                     <>
@@ -231,7 +247,7 @@ export function AppShell({
                       aria-label="Update available"
                     />
                   ) : null}
-                </span>
+                </button>
               ) : null}
               <StatusPill tone={ssePillTone} dot pulse={streamStatus === 'connected'}>
                 {ssePillLabel}

@@ -560,6 +560,7 @@ type stubFritzClient struct {
 	wanInfo *fritz.WANInfo
 	dslInfo fritz.DSLInfo
 	dslErr  error
+	hosts   []fritz.HostEntry
 }
 
 func (s *stubFritzClient) GetOnlineMonitor(context.Context) (fritz.OnlineMonitor, error) {
@@ -581,7 +582,7 @@ func (s *stubFritzClient) GetWLANRadios(context.Context) ([]fritz.WLANRadio, err
 	return nil, nil
 }
 func (s *stubFritzClient) GetHostList(context.Context) ([]fritz.HostEntry, error) {
-	return nil, nil
+	return s.hosts, nil
 }
 func (s *stubFritzClient) GetMeshList(context.Context) (*fritz.MeshList, error) {
 	return nil, nil
@@ -602,6 +603,7 @@ func (s *stubFritzClient) GetHomeautoDevices(context.Context) ([]fritz.HomeautoD
 type stubCollectorStore struct {
 	traffic   []store.TrafficSample
 	snapshots map[string][]byte
+	ipHistory map[string]string
 }
 
 func (s *stubCollectorStore) LoadSnapshot(_ context.Context, key string) ([]byte, int64, bool, error) {
@@ -643,6 +645,15 @@ func (s *stubCollectorStore) LoadClientStates(context.Context) (map[string]store
 	return map[string]store.ClientState{}, nil
 }
 func (s *stubCollectorStore) UpsertClientLastSeen(context.Context, []string, int64) error {
+	return nil
+}
+func (s *stubCollectorStore) UpsertClientIPs(_ context.Context, macIPs map[string]string, _ int64) error {
+	if s.ipHistory == nil {
+		s.ipHistory = make(map[string]string)
+	}
+	for k, v := range macIPs {
+		s.ipHistory[k] = v
+	}
 	return nil
 }
 func (s *stubCollectorStore) InsertClientPresenceSample(context.Context, store.ClientPresenceSample) error {
@@ -714,5 +725,31 @@ func TestDIPTypedNilEcoStatAndStubPollFast(t *testing.T) {
 	s2 := stubStore.traffic[1]
 	if s2.DownBPS != 2048 || s2.UpBPS != 512 || s2.BytesReceivedDelta != 750 || s2.BytesSentDelta != 300 {
 		t.Fatalf("unexpected second traffic sample from stub: %+v", s2)
+	}
+}
+
+func TestPollSlowPersistsActiveClientIPsOnly(t *testing.T) {
+	stubClient := &stubFritzClient{
+		hosts: []fritz.HostEntry{
+			{HostName: "active-lan", MACAddress: "02:00:00:00:00:1a", IPAddress: " 192.0.2.10 ", Active: true, InterfaceType: "Ethernet"},
+			{HostName: "active-empty-ip", MACAddress: "02:00:00:00:00:2b", IPAddress: "   ", Active: true, InterfaceType: "802.11"},
+			{HostName: "inactive-host", MACAddress: "02:00:00:00:00:3c", IPAddress: "192.0.2.30", Active: false, InterfaceType: "Ethernet"},
+			{HostName: "empty-mac", MACAddress: "", IPAddress: "192.0.2.40", Active: true, InterfaceType: "Ethernet"},
+		},
+	}
+	stubStore := &stubCollectorStore{}
+	cfg := &config.Config{
+		PollFastInterval:     10 * time.Second,
+		PollFastIdleInterval: 60 * time.Second,
+		PollMediumInterval:   30 * time.Second,
+		PollSlowInterval:     60 * time.Second,
+		PollRareInterval:     300 * time.Second,
+	}
+	col := New(cfg, stubClient, nil, stubStore, NewHub(), nil)
+	if _, err := col.pollSlow(context.Background()); err != nil {
+		t.Fatalf("pollSlow err: %v", err)
+	}
+	if len(stubStore.ipHistory) != 1 || stubStore.ipHistory["02:00:00:00:00:1A"] != "192.0.2.10" {
+		t.Fatalf("expected only active MAC->IP persisted, got %+v", stubStore.ipHistory)
 	}
 }

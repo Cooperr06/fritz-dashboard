@@ -85,6 +85,168 @@ func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func traceMeshPath(nodeID string, nodeByID map[string]collector.TopologyNode, links []collector.TopologyLink) ([]map[string]any, int, int, int) {
+	incomingByTarget := make(map[string]collector.TopologyLink, len(links))
+	for _, lnk := range links {
+		if _, exists := incomingByTarget[lnk.Target]; !exists {
+			incomingByTarget[lnk.Target] = lnk
+		}
+	}
+	return traceMeshPathIndexed(nodeID, nodeByID, incomingByTarget)
+}
+
+func traceMeshPathIndexed(nodeID string, nodeByID map[string]collector.TopologyNode, incomingByTarget map[string]collector.TopologyLink) ([]map[string]any, int, int, int) {
+	const maxHops = 32
+	rev := make([]map[string]any, 0)
+	visited := make(map[string]struct{})
+	var effRX, effTX int
+
+	cur := nodeID
+	for len(rev) < maxHops {
+		visited[cur] = struct{}{}
+		lnk, ok := incomingByTarget[cur]
+		if !ok {
+			break
+		}
+		if _, seen := visited[lnk.Source]; seen {
+			break
+		}
+		fromNode, okFrom := nodeByID[lnk.Source]
+		toNode, okTo := nodeByID[cur]
+		if !okFrom || !okTo {
+			break
+		}
+		rev = append(rev, map[string]any{
+			"from": map[string]any{
+				"id":   fromNode.ID,
+				"name": fromNode.Name,
+				"mac":  fromNode.MAC,
+				"ip":   fromNode.IP,
+				"role": fromNode.Role,
+			},
+			"to": map[string]any{
+				"id":   toNode.ID,
+				"name": toNode.Name,
+				"mac":  toNode.MAC,
+				"ip":   toNode.IP,
+				"role": toNode.Role,
+			},
+			"type":           lnk.Type,
+			"band":           lnk.Band,
+			"rx_mbps":        lnk.RXMbps,
+			"tx_mbps":        lnk.TXMbps,
+			"signal_percent": lnk.SignalPercent,
+		})
+		if lnk.RXMbps > 0 && (effRX == 0 || lnk.RXMbps < effRX) {
+			effRX = lnk.RXMbps
+		}
+		if lnk.TXMbps > 0 && (effTX == 0 || lnk.TXMbps < effTX) {
+			effTX = lnk.TXMbps
+		}
+		cur = lnk.Source
+	}
+
+	hops := make([]map[string]any, len(rev))
+	for i := range rev {
+		hops[i] = rev[len(rev)-1-i]
+	}
+	return hops, len(hops), effRX, effTX
+}
+
+type deviceListItem struct {
+	collector.EnrichedHost
+	ViaName         string `json:"via_name,omitempty"`
+	ViaMAC          string `json:"via_mac,omitempty"`
+	ViaRole         string `json:"via_role,omitempty"`
+	HopCount        *int   `json:"hop_count,omitempty"`
+	EffectiveRXMbps int    `json:"effective_rx_mbps,omitempty"`
+	EffectiveTXMbps int    `json:"effective_tx_mbps,omitempty"`
+}
+
+func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	hosts := []collector.EnrichedHost{}
+	s.loadJSONSnapshot(ctx, "hosts", &hosts)
+	if hosts == nil {
+		hosts = []collector.EnrichedHost{}
+	}
+
+	var topo collector.MeshTopology
+	s.loadJSONSnapshot(ctx, "mesh", &topo)
+
+	nodeByID := make(map[string]collector.TopologyNode, len(topo.Nodes))
+	nodeByMAC := make(map[string]collector.TopologyNode, len(topo.Nodes))
+	for _, n := range topo.Nodes {
+		nodeByID[n.ID] = n
+		if mac := strings.ToUpper(strings.TrimSpace(n.MAC)); mac != "" {
+			nodeByMAC[mac] = n
+		}
+	}
+	incomingByTarget := make(map[string]collector.TopologyLink, len(topo.Links))
+	for _, lnk := range topo.Links {
+		if _, exists := incomingByTarget[lnk.Target]; !exists {
+			incomingByTarget[lnk.Target] = lnk
+		}
+	}
+
+	out := make([]deviceListItem, 0, len(hosts))
+	var active, offline, lan, wifi, guest, vpn int
+	for _, h := range hosts {
+		item := deviceListItem{EnrichedHost: h}
+		if mac := strings.ToUpper(strings.TrimSpace(h.MAC)); mac != "" {
+			if node, ok := nodeByMAC[mac]; ok {
+				if lnk, hasParent := incomingByTarget[node.ID]; hasParent {
+					if parent, okP := nodeByID[lnk.Source]; okP {
+						item.ViaName = parent.Name
+						item.ViaMAC = parent.MAC
+						item.ViaRole = parent.Role
+					}
+				}
+				_, hopCount, effRX, effTX := traceMeshPathIndexed(node.ID, nodeByID, incomingByTarget)
+				hc := hopCount
+				item.HopCount = &hc
+				if effRX > 0 {
+					item.EffectiveRXMbps = effRX
+				}
+				if effTX > 0 {
+					item.EffectiveTXMbps = effTX
+				}
+			}
+		}
+		out = append(out, item)
+
+		if !h.Active {
+			offline++
+			continue
+		}
+		active++
+		switch {
+		case h.VPN:
+			vpn++
+		case h.Guest:
+			guest++
+		case strings.EqualFold(h.Interface, "LAN"):
+			lan++
+		case strings.EqualFold(h.Interface, "Wi-Fi"):
+			wifi++
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"hosts": out,
+		"summary": map[string]int{
+			"total":   len(hosts),
+			"active":  active,
+			"offline": offline,
+			"lan":     lan,
+			"wifi":    wifi,
+			"guest":   guest,
+			"vpn":     vpn,
+		},
+	})
+}
+
 func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 	mac := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("mac")))
 	if mac == "" {
@@ -138,7 +300,49 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 		transitions = []store.ClientEvent{}
 	}
 
-	if host == nil && station == nil && meshNode == nil && len(transitions) == 0 {
+	ipHistory, err := s.store.GetClientIPHistory(ctx, mac, time.Now().Unix()-30*86400, 50)
+	if err != nil {
+		s.log.Warn("failed to query client IP history", "mac", mac, "err", err)
+		ipHistory = []store.ClientIPHistoryEntry{}
+	}
+	if ipHistory == nil {
+		ipHistory = []store.ClientIPHistoryEntry{}
+	}
+
+	currentIP := ""
+	if host != nil && strings.TrimSpace(host.IP) != "" {
+		currentIP = strings.TrimSpace(host.IP)
+	} else if station != nil && strings.TrimSpace(station.IP) != "" {
+		currentIP = strings.TrimSpace(station.IP)
+	} else if meshNode != nil && strings.TrimSpace(meshNode.IP) != "" {
+		currentIP = strings.TrimSpace(meshNode.IP)
+	}
+
+	if currentIP != "" {
+		found := false
+		for i := range ipHistory {
+			if strings.EqualFold(strings.TrimSpace(ipHistory[i].IP), currentIP) {
+				ipHistory[i].Current = true
+				found = true
+			}
+		}
+		if !found {
+			var firstSeen, lastSeen int64
+			if host != nil {
+				firstSeen = host.FirstSeen
+				lastSeen = host.LastSeen
+			}
+			entry := store.ClientIPHistoryEntry{
+				IP:        currentIP,
+				FirstSeen: firstSeen,
+				LastSeen:  lastSeen,
+				Current:   true,
+			}
+			ipHistory = append([]store.ClientIPHistoryEntry{entry}, ipHistory...)
+		}
+	}
+
+	if host == nil && station == nil && meshNode == nil && len(transitions) == 0 && len(ipHistory) == 0 {
 		writeError(w, http.StatusNotFound, "device not found", "device_not_found")
 		return
 	}
@@ -155,15 +359,19 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	meshObj := map[string]any{
-		"in_mesh":  false,
-		"node_id":  "",
-		"name":     "",
-		"ip":       "",
-		"role":     "",
-		"depth":    0,
-		"parent":   nil,
-		"link":     nil,
-		"children": []map[string]any{},
+		"in_mesh":           false,
+		"node_id":           "",
+		"name":              "",
+		"ip":                "",
+		"role":              "",
+		"depth":             0,
+		"parent":            nil,
+		"link":              nil,
+		"children":          []map[string]any{},
+		"path":              []map[string]any{},
+		"hop_count":         0,
+		"effective_rx_mbps": 0,
+		"effective_tx_mbps": 0,
 	}
 	if meshNode != nil {
 		meshObj["in_mesh"] = true
@@ -208,6 +416,11 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		meshObj["children"] = children
+		hops, hopCount, effRX, effTX := traceMeshPath(meshNode.ID, nodeByID, topo.Links)
+		meshObj["path"] = hops
+		meshObj["hop_count"] = hopCount
+		meshObj["effective_rx_mbps"] = effRX
+		meshObj["effective_tx_mbps"] = effTX
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -217,6 +430,7 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 		"mesh":          meshObj,
 		"port_mappings": portMappings,
 		"transitions":   transitions,
+		"ip_history":    ipHistory,
 	})
 }
 

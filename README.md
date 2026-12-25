@@ -10,7 +10,7 @@ It ships as a single static Go binary with an embedded React SPA and a WAL-mode 
 - **FRITZ!Box-Backed Authentication:** Verifies UI logins live via `login_sid.lua?version=2` PBKDF2-HMAC-SHA256 (with MD5 v1 fallback), respects `<BlockTime>` throttling, enforces `FRITZ_REQUIRED_RIGHTS` and optional `FRITZ_ALLOWED_USERS`, and immediately invalidates the temporary router session (`logout=1`). No user passwords are ever persisted.
 - **4-Tier Fault-Isolated Collector:** Polls independently across `fast` (adaptive `10s` active / `60s` idle), `medium` (`30s`), `slow` (`60s`), and `rare` (`300s`) tiers with graceful degradation when optional services are unavailable.
 - **Persistent History & Rollups:** Stores telemetry in pure-Go SQLite (`modernc.org/sqlite`, WAL mode) with automatic `5m` and `1h` traffic rollups, configurable retention pruning, and deduplicated event logs that survive router reboots.
-- **Real-Time Dark-First UI:** Six views (**Overview**, **Internet & DSL**, **Network & Mesh**, **Wi-Fi**, **System & Logs**, **Telephony & Smart Home**) with live Server-Sent Events (`/api/stream`), global time-range selection (`1h`–`90d`), light/dark theme toggle, and responsive mobile drawer.
+- **Real-Time Dark-First UI:** Seven views (**Overview**, **Internet & DSL**, **Network & Mesh**, **Devices** + **Device Details**, **Wi-Fi**, **System & Logs**, **Telephony & Smart Home**) with live visibility-aware Server-Sent Events (`/api/stream`, auto-pausing hidden tabs after a `15s` grace period so the collector drops to `60s` idle polling), stacked bar charts for Active Clients Presence & Wi-Fi Associations, pan/zoom/expandable in-page Mesh overlay, universal sortable/searchable `DataTable`, multi-hop connection path + bottleneck throughput + 30-day IP history on Device Details, pervasive contextual links across views, global time-range selection (`1h`–`90d`), light/dark theme toggle, and responsive mobile drawer.
 - **Hardened Single Container:** Multi-stage `gcr.io/distroless/static-debian13:nonroot` image (`65532:65532`), read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges:true`, and built-in `-healthcheck` flag.
 
 ## Supported Topologies
@@ -69,7 +69,7 @@ Server-Sent Events on `GET /api/stream` require response buffering to be disable
 | Layer | Technology |
 | --- | --- |
 | Backend | Go 1.27, static `CGO_ENABLED=0` binary with `//go:embed all:dist` |
-| Storage | SQLite via pure-Go `modernc.org/sqlite` (WAL mode, 13 tables) |
+| Storage | SQLite via pure-Go `modernc.org/sqlite` (WAL mode, 14 tables) |
 | Protocols | TR-064 SOAP over HTTPS (`:49443`, Digest Auth), UPnP IGD/IGD2 (`:49000`), `login_sid.lua`, optional `ecoStat` |
 | Frontend | React 19, TypeScript (strict), Vite 8, Tailwind CSS v4, Apache ECharts 6, Lucide icons |
 | Container | Multi-stage `gcr.io/distroless/static-debian13:nonroot`, multi-arch `linux/arm64, linux/amd64` |
@@ -123,7 +123,7 @@ See [`docs/implementation-plan.md`](docs/implementation-plan.md#4-production-doc
 | [`AGENTS.md`](AGENTS.md) | Repository conventions, read-only policy, and toolchain notes |
 | [`docs/architecture.md`](docs/architecture.md) | System architecture, SQLite schema, 4-tier collector, SSE hub, and security model |
 | [`docs/fritzbox-api-spec.md`](docs/fritzbox-api-spec.md) | Read-only TR-064, UPnP IGD/IGD2, `login_sid.lua`, and `ecoStat` protocol specification |
-| [`docs/ui-spec.md`](docs/ui-spec.md) | Visual design system, `LoginView`, all 6 views, and REST/SSE API contract |
+| [`docs/ui-spec.md`](docs/ui-spec.md) | Visual design system, `LoginView`, all 7 views (+ Device Details), and REST/SSE API contract |
 | [`docs/implementation-plan.md`](docs/implementation-plan.md) | Parallel build tracks, directory layout, test checklist, and CI/GHCR release plan |
 | [`docs/deployment-interface.md`](docs/deployment-interface.md) | Full environment variable reference, container security contract, Compose example, reverse-proxy SSE config, and FRITZ!Box setup |
 

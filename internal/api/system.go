@@ -104,7 +104,29 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		offset = n
 	}
 
-	entries, total, err := s.store.QueryDeviceLogs(r.Context(), cat, q.Get("q"), limit, offset)
+	sortBy := strings.ToLower(strings.TrimSpace(q.Get("sort_by")))
+	if sortBy == "" {
+		sortBy = "ts"
+	}
+	switch sortBy {
+	case "ts", "category", "message":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid sort_by parameter", "invalid_sort")
+		return
+	}
+
+	sortDir := strings.ToLower(strings.TrimSpace(q.Get("sort_dir")))
+	if sortDir == "" {
+		sortDir = "desc"
+	}
+	switch sortDir {
+	case "asc", "desc":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid sort_dir parameter", "invalid_sort")
+		return
+	}
+
+	entries, total, err := s.store.QueryDeviceLogsSorted(r.Context(), cat, q.Get("q"), sortBy, sortDir, limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to query device logs", "internal_error")
 		return

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -22,7 +25,8 @@ import {
   formatTimestamp,
 } from '../utils/format';
 import type { ThemeMode } from '../utils/theme';
-import { chartThemeTokens, EChart } from '../components/EChart';
+import { chartThemeTokens, EChart, timeSeriesDataZoom } from '../components/EChart';
+import { DataTable, type DataTableColumn } from '../components/DataTable';
 import {
   Card,
   CardHeader,
@@ -36,7 +40,11 @@ interface SystemLogsPageProps {
   range: TimeRange;
   theme: ThemeMode;
   revisions: StreamRevisions;
+  scrollSection?: { section: string; seq: number } | null;
 }
+
+type CollectorRow = SystemResponse['collectors'][number];
+type LogSortField = 'ts' | 'category' | 'message';
 
 const LOG_CATEGORIES: Array<{ id: LogCategory; label: string }> = [
   { id: 'all', label: 'All' },
@@ -57,7 +65,12 @@ function collectorTone(status: string): 'emerald' | 'amber' | 'rose' | 'slate' {
   return 'slate';
 }
 
-export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps) {
+export function SystemLogsPage({
+  range,
+  theme,
+  revisions,
+  scrollSection,
+}: SystemLogsPageProps) {
   const [sys, setSys] = useState<SystemResponse | null>(null);
   const [sysError, setSysError] = useState<string | null>(null);
   const [loadingSys, setLoadingSys] = useState(true);
@@ -66,9 +79,12 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [offset, setOffset] = useState(0);
+  const [sortBy, setSortBy] = useState<LogSortField>('ts');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [logs, setLogs] = useState<LogsResponse | null>(null);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(true);
+  const lastScrollSeqRef = useRef<number | null>(null);
 
   // Debounce log search ~300ms
   useEffect(() => {
@@ -102,7 +118,14 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
       }
       try {
         const res = await api.logs(
-          { category, q: debouncedQuery, limit: PAGE_LIMIT, offset },
+          {
+            category,
+            q: debouncedQuery,
+            limit: PAGE_LIMIT,
+            offset,
+            sort_by: sortBy,
+            sort_dir: sortDir,
+          },
           signal,
           background,
         );
@@ -115,7 +138,7 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
         if (!signal?.aborted) setLoadingLogs(false);
       }
     },
-    [category, debouncedQuery, offset],
+    [category, debouncedQuery, offset, sortBy, sortDir],
   );
 
   const sysRevSum = revisions.resources + revisions.device;
@@ -167,11 +190,24 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
     }
   }, [logs, offset]);
 
+  useEffect(() => {
+    if (!scrollSection || loadingSys) return;
+    if (lastScrollSeqRef.current === scrollSection.seq) return;
+    const el = document.getElementById(scrollSection.section);
+    if (!el) return;
+    lastScrollSeqRef.current = scrollSection.seq;
+    const rafId = window.requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [scrollSection, loadingSys, sys]);
+
   const resourceOption = useMemo<EChartsCoreOption>(() => {
     const tokens = chartThemeTokens(theme);
     const series = sys?.resources.series ?? [];
     return {
-      grid: { top: 38, right: 54, bottom: 28, left: 52 },
+      grid: { top: 38, right: 54, bottom: 48, left: 52 },
+      dataZoom: timeSeriesDataZoom(tokens),
       tooltip: {
         trigger: 'axis',
         backgroundColor: tokens.tooltipBg,
@@ -236,6 +272,122 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
       ],
     };
   }, [sys?.resources.series, range, theme]);
+
+  const collectorColumns = useMemo<DataTableColumn<CollectorRow>[]>(
+    () => [
+      {
+        key: 'tier',
+        label: 'Tier',
+        sortValue: (c) => c.tier,
+        searchValue: (c) => c.tier,
+        cellClassName: 'font-mono font-semibold uppercase text-slate-900 dark:text-slate-100',
+        render: (c) => c.tier,
+      },
+      {
+        key: 'status',
+        label: 'Status',
+        sortValue: (c) => c.status || 'pending',
+        searchValue: (c) => c.status || 'pending',
+        render: (c) => (
+          <StatusPill tone={collectorTone(c.status)} dot>
+            {c.status || 'pending'}
+          </StatusPill>
+        ),
+      },
+      {
+        key: 'interval_seconds',
+        label: 'Interval',
+        sortValue: (c) => c.interval_seconds,
+        searchValue: (c) => `${c.interval_seconds}s`,
+        cellClassName: 'font-mono tabular-nums whitespace-nowrap',
+        render: (c) => `${c.interval_seconds}s`,
+      },
+      {
+        key: 'last_run_ts',
+        label: 'Last Run',
+        sortValue: (c) => (c.last_run_ts > 0 ? c.last_run_ts : null),
+        searchValue: (c) =>
+          `${formatRelativeTime(c.last_run_ts)} ${formatTimestamp(c.last_run_ts, true)}`,
+        cellClassName: 'font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400',
+        render: (c) => (
+          <span title={formatTimestamp(c.last_run_ts, true)}>
+            {formatRelativeTime(c.last_run_ts)}
+          </span>
+        ),
+      },
+      {
+        key: 'last_ok_ts',
+        label: 'Last OK',
+        sortValue: (c) => (c.last_ok_ts > 0 ? c.last_ok_ts : null),
+        searchValue: (c) =>
+          `${formatRelativeTime(c.last_ok_ts)} ${formatTimestamp(c.last_ok_ts, true)}`,
+        cellClassName: 'font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400',
+        render: (c) => (
+          <span title={formatTimestamp(c.last_ok_ts, true)}>
+            {formatRelativeTime(c.last_ok_ts)}
+          </span>
+        ),
+      },
+      {
+        key: 'duration_ms',
+        label: 'Duration',
+        sortValue: (c) => c.duration_ms,
+        searchValue: (c) => `${c.duration_ms} ms`,
+        cellClassName: 'font-mono tabular-nums whitespace-nowrap',
+        render: (c) => `${c.duration_ms} ms`,
+      },
+      {
+        key: 'consecutive_errors',
+        label: 'Errors',
+        sortValue: (c) => c.consecutive_errors,
+        searchValue: (c) => String(c.consecutive_errors),
+        cellClassName: 'font-mono tabular-nums',
+        render: (c) => (
+          <span
+            className={
+              c.consecutive_errors > 0
+                ? 'font-semibold text-rose-600 dark:text-rose-400'
+                : 'text-slate-600 dark:text-slate-400'
+            }
+          >
+            {c.consecutive_errors}
+          </span>
+        ),
+      },
+      {
+        key: 'last_error',
+        label: 'Last Error',
+        sortValue: (c) => c.last_error || null,
+        searchValue: (c) => c.last_error || '',
+        cellClassName: 'max-w-xs truncate text-slate-500 dark:text-slate-400',
+        render: (c) => (
+          <span title={c.last_error || undefined}>{c.last_error || '—'}</span>
+        ),
+      },
+    ],
+    [],
+  );
+
+  const handleLogSort = (field: LogSortField) => {
+    setOffset(0);
+    if (sortBy === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(field);
+      setSortDir(field === 'ts' ? 'desc' : 'asc');
+    }
+  };
+
+  const renderLogSortIcon = (field: LogSortField) => {
+    if (sortBy !== field) {
+      return <ArrowUpDown className="h-3 w-3 shrink-0 opacity-45" aria-hidden="true" />;
+    }
+    return sortDir === 'asc' ? (
+      <ArrowUp className="h-3 w-3 shrink-0" aria-hidden="true" />
+    ) : (
+      <ArrowDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+    );
+  };
 
   if (loadingSys && !sys) {
     return <PageSkeleton cards={2} charts={2} />;
@@ -389,218 +541,195 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
 
       {/* 4-tier Collector Health Matrix */}
       {sys ? (
-        <Card>
-          <CardHeader
-            title="Collector Health Matrix"
-            subtitle="Status and latency of the 4-tier background polling engine"
-          />
-          {sys.collectors.length === 0 ? (
-            <EmptyState compact title="No collector status data reported yet" />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-100 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:bg-slate-800/70 dark:text-slate-400">
-                  <tr>
-                    <th className="px-5 py-2.5">Tier</th>
-                    <th className="px-4 py-2.5">Status</th>
-                    <th className="px-4 py-2.5">Interval</th>
-                    <th className="px-4 py-2.5">Last Run</th>
-                    <th className="px-4 py-2.5">Last OK</th>
-                    <th className="px-4 py-2.5">Duration</th>
-                    <th className="px-4 py-2.5">Errors</th>
-                    <th className="px-5 py-2.5">Last Error</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {sys.collectors.map((c) => (
-                    <tr key={c.tier} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="px-5 py-2.5 font-mono font-semibold uppercase text-slate-900 dark:text-slate-100">
-                        {c.tier}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <StatusPill tone={collectorTone(c.status)} dot>
-                          {c.status || 'pending'}
-                        </StatusPill>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums">{c.interval_seconds}s</td>
-                      <td
-                        className="px-4 py-2.5 font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400"
-                        title={formatTimestamp(c.last_run_ts, true)}
-                      >
-                        {formatRelativeTime(c.last_run_ts)}
-                      </td>
-                      <td
-                        className="px-4 py-2.5 font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400"
-                        title={formatTimestamp(c.last_ok_ts, true)}
-                      >
-                        {formatRelativeTime(c.last_ok_ts)}
-                      </td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums">{c.duration_ms} ms</td>
-                      <td
-                        className={`px-4 py-2.5 font-mono tabular-nums ${
-                          c.consecutive_errors > 0
-                            ? 'font-semibold text-rose-600 dark:text-rose-400'
-                            : 'text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        {c.consecutive_errors}
-                      </td>
-                      <td
-                        className="max-w-xs truncate px-5 py-2.5 text-slate-500 dark:text-slate-400"
-                        title={c.last_error || undefined}
-                      >
-                        {c.last_error || '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
+        <DataTable
+          title="Collector Health Matrix"
+          subtitle="Status and latency of the 4-tier background polling engine"
+          searchPlaceholder="Search collectors…"
+          rows={sys.collectors}
+          columns={collectorColumns}
+          rowKey={(c) => c.tier}
+          defaultSort={{ key: 'tier', dir: 'asc' }}
+          emptyTitle="No collector status data reported yet"
+        />
       ) : null}
 
       {/* Dual-axis CPU / RAM / Temperature Chart */}
       {sys ? (
-        <Card>
-          <CardHeader
-            title="Box CPU / RAM / Temperature"
-            subtitle={`Optional ecoStat telemetry (${range})`}
-            icon={<Cpu className="h-4 w-4" />}
-          />
-          <div className="p-4">
-            {!sys.resources.available ? (
-              <div className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/40">
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
-                <div className="text-xs text-slate-600 dark:text-slate-400">
-                  WebUI energy/resource metrics (<code>ecoStat</code>) are disabled or not exposed
-                  by this FRITZ!Box model. Enable <code>FRITZ_ENABLE_WEBUI_METRICS</code> if
-                  supported by your router.
+        <div id="resources" className="scroll-mt-20">
+          <Card>
+            <CardHeader
+              title="Box CPU / RAM / Temperature"
+              subtitle={`Optional ecoStat telemetry (${range})`}
+              icon={<Cpu className="h-4 w-4" />}
+            />
+            <div className="p-4">
+              {!sys.resources.available ? (
+                <div className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/40">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                  <div className="text-xs text-slate-600 dark:text-slate-400">
+                    WebUI energy/resource metrics (<code>ecoStat</code>) are disabled or not exposed
+                    by this FRITZ!Box model. Enable <code>FRITZ_ENABLE_WEBUI_METRICS</code> if
+                    supported by your router.
+                  </div>
                 </div>
-              </div>
-            ) : sys.resources.series.length === 0 ? (
-              <EmptyState compact title="No resource samples collected in selected range" />
-            ) : (
-              <EChart option={resourceOption} height={260} />
-            )}
-          </div>
-        </Card>
+              ) : sys.resources.series.length === 0 ? (
+                <EmptyState compact title="No resource samples collected in selected range" />
+              ) : (
+                <EChart option={resourceOption} height={275} />
+              )}
+            </div>
+          </Card>
+        </div>
       ) : null}
 
       {/* Persistent Reboot-Surviving Event Log */}
-      <Card>
-        <CardHeader
-          title="Persistent Event Log"
-          subtitle="Deduplicated FRITZ!Box events stored across router restarts"
-          icon={<ScrollText className="h-4 w-4" />}
-          action={
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search messages…"
-                className="w-52 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none sm:w-64 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
-          }
-        />
-
-        {/* Category tabs */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
-          {LOG_CATEGORIES.map((tab) => {
-            const active = category === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setCategory(tab.id);
-                  setOffset(0);
-                }}
-                className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition ${
-                  active
-                    ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {logsError ? (
-          <div className="p-4">
-            <ErrorBanner message={logsError} onRetry={() => void loadLogs()} />
-          </div>
-        ) : loadingLogs && !logs ? (
-          <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-            Loading event logs…
-          </div>
-        ) : !logs || logs.entries.length === 0 ? (
-          <EmptyState compact title="No log entries match your filter" />
-        ) : (
-          <>
-            <div className={`overflow-x-auto transition-opacity ${loadingLogs ? 'opacity-60' : ''}`}>
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-100 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:bg-slate-800/70 dark:text-slate-400">
-                  <tr>
-                    <th className="px-5 py-2.5 whitespace-nowrap">Timestamp</th>
-                    <th className="px-4 py-2.5">Category</th>
-                    <th className="px-5 py-2.5">Message</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {logs.entries.map((entry) => (
-                    <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="px-5 py-2.5 font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400">
-                        {formatTimestamp(entry.ts, true)}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <StatusPill tone="slate" className="uppercase">
-                          {entry.category}
-                        </StatusPill>
-                      </td>
-                      <td className="px-5 py-2.5 text-slate-900 dark:text-slate-100">
-                        {entry.message}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Pagination footer */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-              <span className="tabular-nums">
-                Showing {currentStart}–{currentEnd} of {totalLogs}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={!canPrev}
-                  onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                  Prev
-                </button>
-                <button
-                  type="button"
-                  disabled={!canNext}
-                  onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  Next
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
+      <div id="logs" className="scroll-mt-20">
+        <Card>
+          <CardHeader
+            title="Persistent Event Log"
+            subtitle="Deduplicated FRITZ!Box events stored across router restarts"
+            icon={<ScrollText className="h-4 w-4" />}
+            action={
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="Search messages & categories…"
+                  aria-label="Search messages & categories…"
+                  className="w-56 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none sm:w-64 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
               </div>
+            }
+          />
+
+          {/* Category tabs */}
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+            {LOG_CATEGORIES.map((tab) => {
+              const active = category === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setCategory(tab.id);
+                    setOffset(0);
+                  }}
+                  className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition ${
+                    active
+                      ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {logsError ? (
+            <div className="p-4">
+              <ErrorBanner message={logsError} onRetry={() => void loadLogs()} />
             </div>
-          </>
-        )}
-      </Card>
+          ) : loadingLogs && !logs ? (
+            <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              Loading event logs…
+            </div>
+          ) : !logs || logs.entries.length === 0 ? (
+            <EmptyState compact title="No log entries match your filter" />
+          ) : (
+            <>
+              <div className={`overflow-x-auto transition-opacity ${loadingLogs ? 'opacity-60' : ''}`}>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-100 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:bg-slate-800/70 dark:text-slate-400">
+                    <tr>
+                      {(
+                        [
+                          ['ts', 'Timestamp', 'px-5 py-2.5 whitespace-nowrap'],
+                          ['category', 'Category', 'px-4 py-2.5 whitespace-nowrap'],
+                          ['message', 'Message', 'px-5 py-2.5 whitespace-nowrap'],
+                        ] as Array<[LogSortField, string, string]>
+                      ).map(([field, label, cls]) => {
+                        const isActive = sortBy === field;
+                        return (
+                          <th
+                            key={field}
+                            scope="col"
+                            aria-sort={
+                              isActive
+                                ? sortDir === 'asc'
+                                  ? 'ascending'
+                                  : 'descending'
+                                : 'none'
+                            }
+                            className={cls}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleLogSort(field)}
+                              className={`inline-flex cursor-pointer items-center gap-1 font-semibold uppercase transition hover:text-slate-900 dark:hover:text-slate-100 ${
+                                isActive ? 'text-cyan-700 dark:text-cyan-300' : ''
+                              }`}
+                            >
+                              <span>{label}</span>
+                              {renderLogSortIcon(field)}
+                            </button>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {logs.entries.map((entry) => (
+                      <tr key={entry.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-5 py-2.5 font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400">
+                          {formatTimestamp(entry.ts, true)}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <StatusPill tone="slate" className="uppercase">
+                            {entry.category}
+                          </StatusPill>
+                        </td>
+                        <td className="px-5 py-2.5 text-slate-900 dark:text-slate-100">
+                          {entry.message}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination footer */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <span className="tabular-nums">
+                  Showing {currentStart}–{currentEnd} of {totalLogs}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!canPrev}
+                    onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canNext}
+                    onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </Card>
+      </div>
     </div>
   );
 }

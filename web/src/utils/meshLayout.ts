@@ -45,6 +45,66 @@ export const TOP_PADDING = 52;
 export const BOTTOM_PADDING = 56;
 export const SIDE_PADDING = 44;
 
+export const MESH_MIN_SCALE = 0.35;
+export const MESH_MAX_SCALE = 3.0;
+
+export interface MeshViewport {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+export function clampMeshScale(scale: number): number {
+  if (!Number.isFinite(scale)) return 1;
+  return Math.min(MESH_MAX_SCALE, Math.max(MESH_MIN_SCALE, scale));
+}
+
+export function zoomMeshViewportAtPoint(
+  viewport: MeshViewport,
+  nextScale: number,
+  anchorX: number,
+  anchorY: number,
+): MeshViewport {
+  const safeCurrentScale = viewport.scale > 0 && Number.isFinite(viewport.scale) ? viewport.scale : 1;
+  const clampedScale = clampMeshScale(nextScale);
+  const contentX = (anchorX - viewport.x) / safeCurrentScale;
+  const contentY = (anchorY - viewport.y) / safeCurrentScale;
+  return {
+    x: anchorX - contentX * clampedScale,
+    y: anchorY - contentY * clampedScale,
+    scale: clampedScale,
+  };
+}
+
+export function computeFitViewport(
+  contentWidth: number,
+  contentHeight: number,
+  containerWidth: number,
+  containerHeight: number,
+  padding = 24,
+): MeshViewport {
+  if (
+    !Number.isFinite(contentWidth) ||
+    !Number.isFinite(contentHeight) ||
+    !Number.isFinite(containerWidth) ||
+    !Number.isFinite(containerHeight) ||
+    contentWidth <= 0 ||
+    contentHeight <= 0 ||
+    containerWidth <= 0 ||
+    containerHeight <= 0
+  ) {
+    return { x: 0, y: 0, scale: 1 };
+  }
+  const availW = Math.max(1, containerWidth - padding * 2);
+  const availH = Math.max(1, containerHeight - padding * 2);
+  const scale = clampMeshScale(Math.min(availW / contentWidth, availH / contentHeight, 1));
+  return {
+    x: (containerWidth - contentWidth * scale) / 2,
+    y: (containerHeight - contentHeight * scale) / 2,
+    scale,
+  };
+}
+
 export function isMasterRole(role: string): boolean {
   const lower = role.toLowerCase();
   return lower.includes('master') || lower.includes('gateway');

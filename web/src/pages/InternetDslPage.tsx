@@ -22,8 +22,10 @@ import {
   formatTimestamp,
   trafficAxisUnit,
 } from '../utils/format';
+import { ipv4ToNumber } from '../utils/table';
 import type { ThemeMode } from '../utils/theme';
-import { chartThemeTokens, EChart } from '../components/EChart';
+import { chartThemeTokens, EChart, timeSeriesDataZoom } from '../components/EChart';
+import { DataTable, type DataTableColumn } from '../components/DataTable';
 import type { RoutePath } from '../components/AppShell';
 import {
   Card,
@@ -38,15 +40,28 @@ interface InternetDslPageProps {
   range: TimeRange;
   theme: ThemeMode;
   revisions: StreamRevisions;
-  onNavigate: (path: RoutePath) => void;
+  onNavigate: (path: RoutePath, section?: string) => void;
+  onOpenDevice?: (mac: string) => void;
+  scrollSection?: { section: string; seq: number } | null;
 }
 
-export function InternetDslPage({ range, theme, revisions, onNavigate }: InternetDslPageProps) {
+type PortMappingRow = InternetResponse['port_mappings'][number];
+type WanHistoryRow = InternetResponse['wan_history'][number];
+
+export function InternetDslPage({
+  range,
+  theme,
+  revisions,
+  onNavigate,
+  onOpenDevice,
+  scrollSection,
+}: InternetDslPageProps) {
   const [internet, setInternet] = useState<InternetResponse | null>(null);
   const [dsl, setDsl] = useState<DslResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [internetError, setInternetError] = useState<string | null>(null);
   const [dslError, setDslError] = useState<string | null>(null);
+  const lastScrollSeqRef = useRef<number | null>(null);
 
   const load = useCallback(
     async (signal?: AbortSignal, background = false) => {
@@ -104,6 +119,18 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
     };
   }, [load, revSum]);
 
+  useEffect(() => {
+    if (!scrollSection || loading) return;
+    if (lastScrollSeqRef.current === scrollSection.seq) return;
+    const el = document.getElementById(scrollSection.section);
+    if (!el) return;
+    lastScrollSeqRef.current = scrollSection.seq;
+    const rafId = window.requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [scrollSection, loading, internet, dsl]);
+
   const throughputOption = useMemo<EChartsCoreOption>(() => {
     const tokens = chartThemeTokens(theme);
     const series = internet?.series ?? [];
@@ -111,7 +138,8 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
     const { divisor, unit } = trafficAxisUnit(maxVal);
 
     return {
-      grid: { top: 36, right: 20, bottom: 28, left: 64 },
+      grid: { top: 36, right: 20, bottom: 48, left: 64 },
+      dataZoom: timeSeriesDataZoom(tokens),
       tooltip: {
         trigger: 'axis',
         backgroundColor: tokens.tooltipBg,
@@ -225,7 +253,8 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
     const tokens = chartThemeTokens(theme);
     const series = dsl?.series ?? [];
     return {
-      grid: { top: 38, right: 20, bottom: 28, left: 64 },
+      grid: { top: 38, right: 20, bottom: 48, left: 64 },
+      dataZoom: timeSeriesDataZoom(tokens),
       tooltip: {
         trigger: 'axis',
         backgroundColor: tokens.tooltipBg,
@@ -290,7 +319,8 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
     const tokens = chartThemeTokens(theme);
     const series = dsl?.series ?? [];
     return {
-      grid: { top: 38, right: 20, bottom: 28, left: 52 },
+      grid: { top: 38, right: 20, bottom: 48, left: 52 },
+      dataZoom: timeSeriesDataZoom(tokens),
       tooltip: {
         trigger: 'axis',
         backgroundColor: tokens.tooltipBg,
@@ -415,6 +445,136 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
     };
   }, [dsl?.series, range, theme]);
 
+  const portMappingColumns = useMemo<DataTableColumn<PortMappingRow>[]>(
+    () => [
+      {
+        key: 'enabled',
+        label: 'Status',
+        sortValue: (pm) => (pm.enabled ? 1 : 0),
+        searchValue: (pm) => (pm.enabled ? 'Active' : 'Disabled'),
+        render: (pm) => (
+          <StatusPill tone={pm.enabled ? 'emerald' : 'slate'} dot>
+            {pm.enabled ? 'Active' : 'Disabled'}
+          </StatusPill>
+        ),
+      },
+      {
+        key: 'description',
+        label: 'Description',
+        sortValue: (pm) => pm.description || '',
+        searchValue: (pm) => pm.description || '',
+        cellClassName: 'font-medium text-slate-900 dark:text-slate-100',
+        render: (pm) => pm.description || '—',
+      },
+      {
+        key: 'protocol',
+        label: 'Protocol',
+        sortValue: (pm) => pm.protocol || '',
+        searchValue: (pm) => pm.protocol || '',
+        cellClassName: 'font-mono uppercase',
+        render: (pm) => pm.protocol || '—',
+      },
+      {
+        key: 'external_port',
+        label: 'External Port',
+        sortValue: (pm) => pm.external_port,
+        searchValue: (pm) => String(pm.external_port),
+        cellClassName: 'font-mono tabular-nums',
+        render: (pm) => pm.external_port,
+      },
+      {
+        key: 'internal_client',
+        label: 'Internal Client',
+        sortValue: (pm) => ipv4ToNumber(pm.internal_client),
+        searchValue: (pm) => `${pm.internal_client} ${pm.device_name ?? ''} ${pm.device_mac ?? ''}`,
+        render: (pm) => {
+          const canOpenDevice = Boolean(pm.device_mac && onOpenDevice);
+          return (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (pm.device_mac && onOpenDevice) {
+                    onOpenDevice(pm.device_mac);
+                  } else {
+                    onNavigate('/devices');
+                  }
+                }}
+                className="cursor-pointer font-mono tabular-nums text-cyan-700 hover:underline dark:text-cyan-300"
+                title={canOpenDevice ? `Open device ${pm.device_name || pm.device_mac}` : 'Open Devices'}
+              >
+                {pm.internal_client}
+              </button>
+              {pm.device_name ? (
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {pm.device_name}
+                </span>
+              ) : null}
+            </div>
+          );
+        },
+      },
+      {
+        key: 'internal_port',
+        label: 'Internal Port',
+        sortValue: (pm) => pm.internal_port,
+        searchValue: (pm) => String(pm.internal_port),
+        cellClassName: 'font-mono tabular-nums',
+        render: (pm) => pm.internal_port,
+      },
+      {
+        key: 'lease_duration',
+        label: 'Lease',
+        sortValue: (pm) => pm.lease_duration,
+        searchValue: (pm) => (pm.lease_duration > 0 ? formatDuration(pm.lease_duration) : 'Permanent'),
+        cellClassName: 'font-mono text-slate-500 tabular-nums dark:text-slate-400 whitespace-nowrap',
+        render: (pm) => (pm.lease_duration > 0 ? formatDuration(pm.lease_duration) : 'Permanent'),
+      },
+    ],
+    [onNavigate, onOpenDevice],
+  );
+
+  const wanHistoryColumns = useMemo<DataTableColumn<WanHistoryRow>[]>(
+    () => [
+      {
+        key: 'ts',
+        label: 'Timestamp',
+        sortValue: (row) => row.ts,
+        searchValue: (row) => formatTimestamp(row.ts, true),
+        cellClassName: 'font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400',
+        render: (row) => formatTimestamp(row.ts, true),
+      },
+      {
+        key: 'type',
+        label: 'Type',
+        sortValue: (row) => row.type,
+        searchValue: (row) => row.type,
+        render: (row) => (
+          <StatusPill tone={row.type.toLowerCase().includes('recon') ? 'amber' : 'cyan'}>
+            {row.type}
+          </StatusPill>
+        ),
+      },
+      {
+        key: 'old_value',
+        label: 'Previous Value',
+        sortValue: (row) => row.old_value || null,
+        searchValue: (row) => row.old_value || '',
+        cellClassName: 'font-mono text-slate-500 tabular-nums dark:text-slate-400',
+        render: (row) => row.old_value || '—',
+      },
+      {
+        key: 'new_value',
+        label: 'New Value',
+        sortValue: (row) => row.new_value || null,
+        searchValue: (row) => row.new_value || '',
+        cellClassName: 'font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100',
+        render: (row) => row.new_value || '—',
+      },
+    ],
+    [],
+  );
+
   if (loading && !internet && !dsl) {
     return <PageSkeleton cards={4} charts={3} />;
   }
@@ -469,7 +629,7 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
 
       {/* DSL Section */}
       {dsl && dsl.available ? (
-        <div className="space-y-4">
+        <div id="dsl" className="scroll-mt-20 space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Card className="p-4">
               <div className="text-xs text-slate-500 dark:text-slate-400">Sync / Max Down</div>
@@ -595,22 +755,24 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
           </Card>
         </div>
       ) : dsl && !dsl.available ? (
-        <Card className="p-5">
-          <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-              <Info className="h-5 w-5" />
+        <div id="dsl" className="scroll-mt-20">
+          <Card className="p-5">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                <Info className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  DSL Line Diagnostics Unavailable
+                </h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  This device does not expose DSL line statistics (for example Fiber, Cable, LTE, or
+                  IP-Client setups). WAN throughput, addressing, and port mappings remain available.
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                DSL Line Diagnostics Unavailable
-              </h3>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                This device does not expose DSL line statistics (for example Fiber, Cable, LTE, or
-                IP-Client setups). WAN throughput, addressing, and port mappings remain available.
-              </p>
-            </div>
-          </div>
-        </Card>
+          </Card>
+        </div>
       ) : null}
 
       {/* Addressing & Security Grid */}
@@ -712,114 +874,36 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
 
       {/* Read-Only IPv4 Port Mappings */}
       {internet ? (
-        <Card>
-          <CardHeader
+        <div id="port-mappings" className="scroll-mt-20">
+          <DataTable
             title="IPv4 Port Mappings"
             subtitle="Read-only view of configured forwarding rules"
-            action={<StatusPill tone="slate">Read-only</StatusPill>}
+            headerExtra={<StatusPill tone="slate">Read-only</StatusPill>}
+            searchPlaceholder="Search mappings, IP, device…"
+            rows={internet.port_mappings}
+            columns={portMappingColumns}
+            rowKey={(pm, idx) => `${pm.protocol}-${pm.external_port}-${pm.internal_client}-${idx}`}
+            defaultSort={{ key: 'external_port', dir: 'asc' }}
+            emptyTitle="No IPv4 port mappings configured"
           />
-          {internet.port_mappings.length === 0 ? (
-            <EmptyState compact title="No IPv4 port mappings configured" />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-slate-100 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:bg-slate-800/70 dark:text-slate-400">
-                  <tr>
-                    <th className="px-5 py-2.5">Status</th>
-                    <th className="px-4 py-2.5">Description</th>
-                    <th className="px-4 py-2.5">Protocol</th>
-                    <th className="px-4 py-2.5">External Port</th>
-                    <th className="px-4 py-2.5">Internal Client</th>
-                    <th className="px-4 py-2.5">Internal Port</th>
-                    <th className="px-5 py-2.5">Lease</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {internet.port_mappings.map((pm, idx) => (
-                    <tr
-                      key={`${pm.protocol}-${pm.external_port}-${pm.internal_client}-${idx}`}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="px-5 py-2.5">
-                        <StatusPill tone={pm.enabled ? 'emerald' : 'slate'} dot>
-                          {pm.enabled ? 'Active' : 'Disabled'}
-                        </StatusPill>
-                      </td>
-                      <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
-                        {pm.description || '—'}
-                      </td>
-                      <td className="px-4 py-2.5 font-mono uppercase">{pm.protocol}</td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums">{pm.external_port}</td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums">
-                        <button
-                          type="button"
-                          onClick={() => onNavigate('/network')}
-                          className="cursor-pointer text-cyan-700 hover:underline dark:text-cyan-300"
-                          title="Open Network & Mesh"
-                        >
-                          {pm.internal_client}
-                        </button>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums">{pm.internal_port}</td>
-                      <td className="px-5 py-2.5 font-mono text-slate-500 tabular-nums dark:text-slate-400">
-                        {pm.lease_duration > 0 ? formatDuration(pm.lease_duration) : 'Permanent'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
+        </div>
       ) : null}
 
       {/* WAN IP & Reconnect History */}
       {internet ? (
-        <Card>
-          <CardHeader
+        <div id="wan-history" className="scroll-mt-20">
+          <DataTable
             title="WAN IP & Reconnect History"
             subtitle="Chronological log of external address changes and reconnects"
             icon={<History className="h-4 w-4" />}
+            searchPlaceholder="Search IP changes & events…"
+            rows={internet.wan_history}
+            columns={wanHistoryColumns}
+            rowKey={(row, idx) => `${row.ts}-${idx}`}
+            defaultSort={{ key: 'ts', dir: 'desc' }}
+            emptyTitle="No WAN IP changes recorded in selected range"
           />
-          {internet.wan_history.length === 0 ? (
-            <EmptyState compact title="No WAN IP changes recorded in selected range" />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-slate-100 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:bg-slate-800/70 dark:text-slate-400">
-                  <tr>
-                    <th className="px-5 py-2.5">Timestamp</th>
-                    <th className="px-4 py-2.5">Type</th>
-                    <th className="px-4 py-2.5">Previous Value</th>
-                    <th className="px-5 py-2.5">New Value</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {internet.wan_history.map((row, idx) => (
-                    <tr key={`${row.ts}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="px-5 py-2.5 font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400">
-                        {formatTimestamp(row.ts, true)}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <StatusPill
-                          tone={row.type.toLowerCase().includes('recon') ? 'amber' : 'cyan'}
-                        >
-                          {row.type}
-                        </StatusPill>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-slate-500 tabular-nums dark:text-slate-400">
-                        {row.old_value || '—'}
-                      </td>
-                      <td className="px-5 py-2.5 font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                        {row.new_value || '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
+        </div>
       ) : null}
 
     </div>

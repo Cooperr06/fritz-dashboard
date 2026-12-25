@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, triggerUnauthorized } from './client';
 import type { TrafficEventPayload } from '../types/api';
 
-export type StreamStatus = 'connecting' | 'connected' | 'reconnecting';
+export type StreamStatus = 'connecting' | 'connected' | 'reconnecting' | 'paused';
 
 export type StreamEventKind =
   | 'wan'
@@ -38,6 +38,7 @@ const LIGHTWEIGHT_EVENTS: readonly StreamEventKind[] = [
 const MAX_TRAFFIC_HISTORY = 120;
 const BASE_BACKOFF_MS = 1_500;
 const MAX_BACKOFF_MS = 30_000;
+const HIDE_GRACE_MS = 15_000;
 
 export interface EventStreamState {
   status: StreamStatus;
@@ -52,6 +53,7 @@ export function useEventStream(enabled: boolean): EventStreamState {
   const [trafficHistory, setTrafficHistory] = useState<TrafficEventPayload[]>([]);
   const [revisions, setRevisions] = useState<StreamRevisions>(INITIAL_REVISIONS);
   const attemptRef = useRef(0);
+  const pausedRef = useRef(false);
 
   useEffect(() => {
     if (!enabled) {
@@ -60,12 +62,14 @@ export function useEventStream(enabled: boolean): EventStreamState {
       setTrafficHistory([]);
       setRevisions(INITIAL_REVISIONS);
       attemptRef.current = 0;
+      pausedRef.current = false;
       return;
     }
 
     let closed = false;
     let source: EventSource | null = null;
     let retryTimer: number | null = null;
+    let hideTimer: number | null = null;
     let probeController: AbortController | null = null;
 
     const clearTimer = () => {
@@ -75,8 +79,41 @@ export function useEventStream(enabled: boolean): EventStreamState {
       }
     };
 
+    const clearHideTimer = () => {
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    };
+
+    const abortProbe = () => {
+      if (probeController) {
+        probeController.abort();
+        probeController = null;
+      }
+    };
+
+    const closeSource = () => {
+      if (source) {
+        source.close();
+        source = null;
+      }
+    };
+
+    const bumpAllRevisions = () => {
+      setRevisions((prev) => ({
+        wan: prev.wan + 1,
+        dsl: prev.dsl + 1,
+        resources: prev.resources + 1,
+        clients: prev.clients + 1,
+        wlan: prev.wlan + 1,
+        device: prev.device + 1,
+        logs: prev.logs + 1,
+      }));
+    };
+
     const scheduleReconnect = () => {
-      if (closed) return;
+      if (closed || pausedRef.current) return;
       clearTimer();
       const attempt = attemptRef.current;
       attemptRef.current = Math.min(attempt + 1, 8);
@@ -86,25 +123,26 @@ export function useEventStream(enabled: boolean): EventStreamState {
     };
 
     const connect = () => {
-      if (closed) return;
+      if (closed || pausedRef.current) return;
+      closeSource();
       setStatus((prev) => (prev === 'connected' ? 'connected' : attemptRef.current > 0 ? 'reconnecting' : 'connecting'));
 
       source = new EventSource('/api/stream', { withCredentials: true });
 
       source.addEventListener('connected', () => {
-        if (closed) return;
+        if (closed || pausedRef.current) return;
         attemptRef.current = 0;
         setStatus('connected');
       });
 
       source.onopen = () => {
-        if (closed) return;
+        if (closed || pausedRef.current) return;
         attemptRef.current = 0;
         setStatus('connected');
       };
 
       source.addEventListener('traffic', (evt: MessageEvent<string>) => {
-        if (closed) return;
+        if (closed || pausedRef.current) return;
         try {
           const parsed = JSON.parse(evt.data) as TrafficEventPayload;
           if (!Number.isFinite(parsed.ts) || !Number.isFinite(parsed.down_bps) || !Number.isFinite(parsed.up_bps)) {
@@ -128,7 +166,7 @@ export function useEventStream(enabled: boolean): EventStreamState {
 
       for (const eventName of LIGHTWEIGHT_EVENTS) {
         source.addEventListener(eventName, () => {
-          if (closed) return;
+          if (closed || pausedRef.current) return;
           setRevisions((prev) => ({
             ...prev,
             [eventName]: prev[eventName] + 1,
@@ -137,29 +175,25 @@ export function useEventStream(enabled: boolean): EventStreamState {
       }
 
       source.onerror = () => {
-        if (source) {
-          source.close();
-          source = null;
-        }
-        if (closed) return;
+        closeSource();
+        if (closed || pausedRef.current) return;
 
-        if (probeController) {
-          probeController.abort();
-        }
+        abortProbe();
         const controller = new AbortController();
         probeController = controller;
 
         void api
           .authMe(controller.signal)
           .then(() => {
-            if (closed || controller.signal.aborted) return;
+            if (closed || pausedRef.current || controller.signal.aborted) return;
             scheduleReconnect();
           })
           .catch((err: unknown) => {
-            if (closed || controller.signal.aborted) return;
+            if (closed || pausedRef.current || controller.signal.aborted) return;
             if (err instanceof ApiError && err.status === 401) {
               closed = true;
               clearTimer();
+              clearHideTimer();
               triggerUnauthorized();
               return;
             }
@@ -173,19 +207,52 @@ export function useEventStream(enabled: boolean): EventStreamState {
       };
     };
 
+    const handleVisibilityChange = () => {
+      if (closed) return;
+      if (document.visibilityState === 'hidden') {
+        if (hideTimer === null && !pausedRef.current) {
+          hideTimer = window.setTimeout(() => {
+            hideTimer = null;
+            if (closed || document.visibilityState !== 'hidden') return;
+            pausedRef.current = true;
+            closeSource();
+            clearTimer();
+            abortProbe();
+            setStatus('paused');
+          }, HIDE_GRACE_MS);
+        }
+      } else if (document.visibilityState === 'visible') {
+        clearHideTimer();
+        if (pausedRef.current) {
+          pausedRef.current = false;
+          attemptRef.current = 0;
+          connect();
+          bumpAllRevisions();
+        }
+      }
+    };
+
+    const handlePageHide = () => {
+      clearHideTimer();
+      clearTimer();
+      abortProbe();
+      closeSource();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+
     connect();
 
     return () => {
       closed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      clearHideTimer();
       clearTimer();
-      if (probeController) {
-        probeController.abort();
-        probeController = null;
-      }
-      if (source) {
-        source.close();
-        source = null;
-      }
+      abortProbe();
+      closeSource();
+      pausedRef.current = false;
     };
   }, [enabled]);
 

@@ -125,6 +125,10 @@ jobs:
           overview_code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/overview)"
           test "$overview_code" = "401"
 
+          # 3b. GET /api/devices returns 401 when unauthenticated.
+          devices_code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/devices)"
+          test "$devices_code" = "401"
+
           # 4. GET /api/network/device?mac=... returns 401 when unauthenticated.
           device_code="$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/api/network/device?mac=02:00:00:00:00:10')"
           test "$device_code" = "401"

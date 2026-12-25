@@ -73,6 +73,7 @@ func NewServer(st APIStore, col CollectorStatus, hub StreamHub, authMgr SessionA
 	protected.HandleFunc("GET /api/dsl", s.handleDSL)
 	protected.HandleFunc("GET /api/network", s.handleNetwork)
 	protected.HandleFunc("GET /api/network/device", s.handleNetworkDevice)
+	protected.HandleFunc("GET /api/devices", s.handleDevices)
 	protected.HandleFunc("GET /api/wifi", s.handleWiFi)
 	protected.HandleFunc("GET /api/system", s.handleSystem)
 	protected.HandleFunc("GET /api/logs", s.handleLogs)

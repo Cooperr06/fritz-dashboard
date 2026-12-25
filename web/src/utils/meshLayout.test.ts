@@ -2,14 +2,19 @@ import { describe, expect, it } from 'vitest';
 import type { MeshLink, MeshNode, NetworkHost } from '../types/api';
 import {
   MAX_VISIBLE_LEAVES_PER_PARENT,
+  MESH_MAX_SCALE,
+  MESH_MIN_SCALE,
   buildEffectiveMeshGraph,
+  clampMeshScale,
   computeActivePathIds,
+  computeFitViewport,
   computeMeshLayout,
   isMasterRole,
   isWifiLink,
   isWifiToken,
   nodeBoxWidth,
   shortLabel,
+  zoomMeshViewportAtPoint,
 } from './meshLayout';
 
 function makeNode(overrides: Partial<MeshNode> & Pick<MeshNode, 'id'>): MeshNode {
@@ -246,5 +251,52 @@ describe('computeActivePathIds', () => {
       ['b', 'a'],
     ]);
     expect(Array.from(computeActivePathIds('a', parentMap))).toEqual(['a', 'b']);
+  });
+});
+
+describe('mesh viewport helpers', () => {
+  it('clamps scale within MESH_MIN_SCALE and MESH_MAX_SCALE', () => {
+    expect(clampMeshScale(0.1)).toBe(MESH_MIN_SCALE);
+    expect(clampMeshScale(10)).toBe(MESH_MAX_SCALE);
+    expect(clampMeshScale(1.5)).toBe(1.5);
+    expect(clampMeshScale(Number.NaN)).toBe(1);
+  });
+
+  it('keeps the content point under the anchor invariant when zooming', () => {
+    const vp = { x: 40, y: -20, scale: 1.25 };
+    const anchorX = 320;
+    const anchorY = 180;
+    const contentXBefore = (anchorX - vp.x) / vp.scale;
+    const contentYBefore = (anchorY - vp.y) / vp.scale;
+
+    const zoomed = zoomMeshViewportAtPoint(vp, 2.0, anchorX, anchorY);
+    const contentXAfter = (anchorX - zoomed.x) / zoomed.scale;
+    const contentYAfter = (anchorY - zoomed.y) / zoomed.scale;
+
+    expect(zoomed.scale).toBe(2.0);
+    expect(contentXAfter).toBeCloseTo(contentXBefore, 10);
+    expect(contentYAfter).toBeCloseTo(contentYBefore, 10);
+
+    // Clamped zoom still preserves anchor invariance at the clamped scale.
+    const clampedZoom = zoomMeshViewportAtPoint(vp, 99, anchorX, anchorY);
+    expect(clampedZoom.scale).toBe(MESH_MAX_SCALE);
+    expect((anchorX - clampedZoom.x) / clampedZoom.scale).toBeCloseTo(contentXBefore, 10);
+    expect((anchorY - clampedZoom.y) / clampedZoom.scale).toBeCloseTo(contentYBefore, 10);
+  });
+
+  it('computes centered fit viewports for oversized and small content', () => {
+    const largeFit = computeFitViewport(2000, 1000, 1048, 548, 24);
+    expect(largeFit.scale).toBeCloseTo(0.5, 5);
+    expect(largeFit.x).toBeCloseTo((1048 - 2000 * largeFit.scale) / 2, 5);
+    expect(largeFit.y).toBeCloseTo((548 - 1000 * largeFit.scale) / 2, 5);
+
+    // Small content is capped at scale 1 and centered.
+    const smallFit = computeFitViewport(400, 200, 1000, 600, 24);
+    expect(smallFit.scale).toBe(1);
+    expect(smallFit.x).toBe(300);
+    expect(smallFit.y).toBe(200);
+
+    // Degenerate dimensions fall back safely.
+    expect(computeFitViewport(0, 200, 800, 600)).toEqual({ x: 0, y: 0, scale: 1 });
   });
 });

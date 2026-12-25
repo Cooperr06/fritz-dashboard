@@ -14,6 +14,7 @@ import { api } from '../api/client';
 import type { StreamRevisions } from '../api/useEventStream';
 import type { SmartHomeResponse, TelephonyResponse } from '../types/api';
 import { formatTimestamp } from '../utils/format';
+import { DataTable, type DataTableColumn } from '../components/DataTable';
 import {
   Card,
   CardHeader,
@@ -28,6 +29,7 @@ interface TelephonySmartHomePageProps {
 }
 
 type CallFilter = 'all' | 'in' | 'out' | 'missed';
+type CallRow = TelephonyResponse['calls'][number];
 
 function normalizeCallType(t: string): 'in' | 'out' | 'missed' | 'other' {
   const s = t.toLowerCase();
@@ -35,6 +37,28 @@ function normalizeCallType(t: string): 'in' | 'out' | 'missed' | 'other' {
   if (s === 'out' || s.includes('outgo')) return 'out';
   if (s === 'missed' || s.includes('miss')) return 'missed';
   return 'other';
+}
+
+function callDirectionLabel(type: string): string {
+  const kind = normalizeCallType(type);
+  if (kind === 'in') return 'Incoming';
+  if (kind === 'out') return 'Outgoing';
+  if (kind === 'missed') return 'Missed';
+  return type || 'Call';
+}
+
+function durationSortSeconds(duration: string): number | null {
+  const trimmed = duration.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(':').map((p) => Number.parseInt(p, 10));
+  if (parts.some((n) => !Number.isFinite(n))) return null;
+  if (parts.length === 2) {
+    return (parts[0] ?? 0) * 60 + (parts[1] ?? 0);
+  }
+  if (parts.length === 3) {
+    return (parts[0] ?? 0) * 3600 + (parts[1] ?? 0) * 60 + (parts[2] ?? 0);
+  }
+  return parts.length === 1 ? (parts[0] ?? 0) : null;
 }
 
 export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProps) {
@@ -103,6 +127,83 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
     if (callFilter === 'all') return list;
     return list.filter((c) => normalizeCallType(c.type) === callFilter);
   }, [telephony?.calls, callFilter]);
+
+  const callColumns = useMemo<DataTableColumn<CallRow>[]>(
+    () => [
+      {
+        key: 'type',
+        label: 'Direction',
+        sortValue: (call) => callDirectionLabel(call.type),
+        searchValue: (call) => `${callDirectionLabel(call.type)} ${call.type}`,
+        render: (call) => {
+          const kind = normalizeCallType(call.type);
+          if (kind === 'in') {
+            return (
+              <StatusPill tone="emerald">
+                <PhoneIncoming className="h-3 w-3" /> Incoming
+              </StatusPill>
+            );
+          }
+          if (kind === 'out') {
+            return (
+              <StatusPill tone="cyan">
+                <PhoneOutgoing className="h-3 w-3" /> Outgoing
+              </StatusPill>
+            );
+          }
+          if (kind === 'missed') {
+            return (
+              <StatusPill tone="rose">
+                <PhoneMissed className="h-3 w-3" /> Missed
+              </StatusPill>
+            );
+          }
+          return <StatusPill tone="slate">{call.type || 'Call'}</StatusPill>;
+        },
+      },
+      {
+        key: 'ts',
+        label: 'Timestamp',
+        sortValue: (call) => call.ts,
+        searchValue: (call) => formatTimestamp(call.ts),
+        cellClassName: 'font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400',
+        render: (call) => formatTimestamp(call.ts),
+      },
+      {
+        key: 'name',
+        label: 'Caller / Name',
+        sortValue: (call) => call.name || 'Unknown',
+        searchValue: (call) => call.name || 'Unknown',
+        cellClassName: 'font-medium text-slate-900 dark:text-slate-100',
+        render: (call) => call.name || 'Unknown',
+      },
+      {
+        key: 'number',
+        label: 'Number',
+        sortValue: (call) => call.number || null,
+        searchValue: (call) => call.number || '',
+        cellClassName: 'font-mono tabular-nums whitespace-nowrap',
+        render: (call) => call.number || '—',
+      },
+      {
+        key: 'duration',
+        label: 'Duration',
+        sortValue: (call) => durationSortSeconds(call.duration),
+        searchValue: (call) => call.duration || '',
+        cellClassName: 'font-mono tabular-nums whitespace-nowrap',
+        render: (call) => call.duration || '—',
+      },
+      {
+        key: 'device',
+        label: 'Line / Device',
+        sortValue: (call) => call.device || null,
+        searchValue: (call) => call.device || '',
+        cellClassName: 'text-slate-600 dark:text-slate-400',
+        render: (call) => call.device || '—',
+      },
+    ],
+    [],
+  );
 
   if (loading && !telephony && !smartHome) {
     return <PageSkeleton cards={3} charts={2} />;
@@ -234,102 +335,44 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
             </div>
 
             {/* Call List Table */}
-            <Card>
-              <CardHeader
-                title="Call List"
-                subtitle={`${filteredCalls.length} entries shown`}
-                action={
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        ['all', 'All'],
-                        ['in', 'Incoming'],
-                        ['out', 'Outgoing'],
-                        ['missed', 'Missed'],
-                      ] as Array<[CallFilter, string]>
-                    ).map(([id, label]) => {
-                      const active = callFilter === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => setCallFilter(id)}
-                          className={`cursor-pointer rounded-full border px-2.5 py-1 text-xs font-medium transition ${
-                            active
-                              ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
-                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                }
-              />
-              {filteredCalls.length === 0 ? (
-                <EmptyState compact title="No calls match the selected filter" />
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-100 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:bg-slate-800/70 dark:text-slate-400">
-                      <tr>
-                        <th className="px-5 py-2.5">Direction</th>
-                        <th className="px-4 py-2.5">Timestamp</th>
-                        <th className="px-4 py-2.5">Caller / Name</th>
-                        <th className="px-4 py-2.5">Number</th>
-                        <th className="px-4 py-2.5">Duration</th>
-                        <th className="px-5 py-2.5">Line / Device</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                      {filteredCalls.map((call, idx) => {
-                        const kind = normalizeCallType(call.type);
-                        return (
-                          <tr
-                            key={`${call.id}-${call.ts}-${idx}`}
-                            className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                          >
-                            <td className="px-5 py-2.5">
-                              {kind === 'in' ? (
-                                <StatusPill tone="emerald">
-                                  <PhoneIncoming className="h-3 w-3" /> Incoming
-                                </StatusPill>
-                              ) : kind === 'out' ? (
-                                <StatusPill tone="cyan">
-                                  <PhoneOutgoing className="h-3 w-3" /> Outgoing
-                                </StatusPill>
-                              ) : kind === 'missed' ? (
-                                <StatusPill tone="rose">
-                                  <PhoneMissed className="h-3 w-3" /> Missed
-                                </StatusPill>
-                              ) : (
-                                <StatusPill tone="slate">{call.type || 'Call'}</StatusPill>
-                              )}
-                            </td>
-                            <td className="px-4 py-2.5 font-mono whitespace-nowrap text-slate-600 tabular-nums dark:text-slate-400">
-                              {formatTimestamp(call.ts)}
-                            </td>
-                            <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
-                              {call.name || 'Unknown'}
-                            </td>
-                            <td className="px-4 py-2.5 font-mono tabular-nums">
-                              {call.number || '—'}
-                            </td>
-                            <td className="px-4 py-2.5 font-mono tabular-nums">
-                              {call.duration || '—'}
-                            </td>
-                            <td className="px-5 py-2.5 text-slate-600 dark:text-slate-400">
-                              {call.device || '—'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+            <DataTable
+              title="Call List"
+              subtitle={`${telephony.calls.length} recorded calls`}
+              searchPlaceholder="Search calls, caller, number…"
+              rows={filteredCalls}
+              columns={callColumns}
+              rowKey={(call, idx) => `${call.id}-${call.ts}-${idx}`}
+              defaultSort={{ key: 'ts', dir: 'desc' }}
+              emptyTitle="No calls match the selected filter"
+              filterBar={
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['in', 'Incoming'],
+                      ['out', 'Outgoing'],
+                      ['missed', 'Missed'],
+                    ] as Array<[CallFilter, string]>
+                  ).map(([id, label]) => {
+                    const active = callFilter === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setCallFilter(id)}
+                        className={`cursor-pointer rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                          active
+                            ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
-            </Card>
+              }
+            />
           </>
         ) : null}
       </div>

@@ -413,3 +413,72 @@ func (s *Store) LoadClientStates(ctx context.Context) (map[string]ClientState, e
 	}
 	return out, rows.Err()
 }
+
+// UpsertClientIPs records ts for every active (mac, ip) observation,
+// preserving the earliest non-zero first_seen and advancing last_seen.
+func (s *Store) UpsertClientIPs(ctx context.Context, macIPs map[string]string, ts int64) error {
+	if len(macIPs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO client_ip_history (mac, ip, first_seen, last_seen)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(mac, ip) DO UPDATE SET
+			first_seen = CASE WHEN client_ip_history.first_seen > 0 THEN client_ip_history.first_seen ELSE excluded.first_seen END,
+			last_seen  = CASE WHEN excluded.last_seen > client_ip_history.last_seen THEN excluded.last_seen ELSE client_ip_history.last_seen END
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	seen := make(map[string]struct{}, len(macIPs))
+	for mac, ip := range macIPs {
+		normMAC := strings.ToUpper(strings.TrimSpace(mac))
+		normIP := strings.TrimSpace(ip)
+		if normMAC == "" || normIP == "" {
+			continue
+		}
+		key := normMAC + "\x00" + normIP
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		if _, err := stmt.ExecContext(ctx, normMAC, normIP, ts, ts); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// GetClientIPHistory returns recently observed IP addresses for a single MAC.
+func (s *Store) GetClientIPHistory(ctx context.Context, mac string, sinceTS int64, limit int) ([]ClientIPHistoryEntry, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	normMAC := strings.ToUpper(strings.TrimSpace(mac))
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT ip, first_seen, last_seen
+		FROM client_ip_history
+		WHERE mac = ? AND last_seen >= ?
+		ORDER BY last_seen DESC
+		LIMIT ?
+	`, normMAC, sinceTS, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ClientIPHistoryEntry, 0)
+	for rows.Next() {
+		var entry ClientIPHistoryEntry
+		if err := rows.Scan(&entry.IP, &entry.FirstSeen, &entry.LastSeen); err != nil {
+			return nil, err
+		}
+		out = append(out, entry)
+	}
+	return out, rows.Err()
+}

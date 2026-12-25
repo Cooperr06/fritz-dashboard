@@ -2,12 +2,19 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"fritz-dashboard/internal/collector"
 	"fritz-dashboard/internal/fritz"
 	"fritz-dashboard/internal/store"
 )
+
+type enrichedPortMapping struct {
+	fritz.PortMapping
+	DeviceMAC  string `json:"device_mac,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
+}
 
 func (s *Server) handleInternet(w http.ResponseWriter, r *http.Request) {
 	rng, span, ok := parseRangeParam(r.URL.Query().Get("range"))
@@ -54,6 +61,37 @@ func (s *Server) handleInternet(w http.ResponseWriter, r *http.Request) {
 		wan.PortMappings = []fritz.PortMapping{}
 	}
 
+	var hosts []collector.EnrichedHost
+	s.loadJSONSnapshot(ctx, "hosts", &hosts)
+	type hostRef struct {
+		mac    string
+		name   string
+		active bool
+	}
+	hostByIP := make(map[string]hostRef, len(hosts))
+	for _, h := range hosts {
+		ip := strings.ToLower(strings.TrimSpace(h.IP))
+		if ip == "" {
+			continue
+		}
+		if existing, ok := hostByIP[ip]; ok && existing.active && !h.Active {
+			continue
+		}
+		hostByIP[ip] = hostRef{mac: h.MAC, name: h.Name, active: h.Active}
+	}
+
+	portMappings := make([]enrichedPortMapping, 0, len(wan.PortMappings))
+	for _, pm := range wan.PortMappings {
+		epm := enrichedPortMapping{PortMapping: pm}
+		if ip := strings.ToLower(strings.TrimSpace(pm.InternalClient)); ip != "" {
+			if ref, ok := hostByIP[ip]; ok {
+				epm.DeviceMAC = ref.mac
+				epm.DeviceName = ref.name
+			}
+		}
+		portMappings = append(portMappings, epm)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"range":        rng,
 		"resolution":   res,
@@ -78,7 +116,7 @@ func (s *Server) handleInternet(w http.ResponseWriter, r *http.Request) {
 				"state":   wan.MyFritzState,
 			},
 		},
-		"port_mappings": wan.PortMappings,
+		"port_mappings": portMappings,
 		"wan_history":   wanHistory,
 	})
 }

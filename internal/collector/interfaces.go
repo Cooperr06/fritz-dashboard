@@ -39,6 +39,7 @@ type CollectorStore interface {
 	InsertWLANSamples(ctx context.Context, samples []store.WLANSample) error
 	LoadClientStates(ctx context.Context) (map[string]store.ClientState, error)
 	UpsertClientLastSeen(ctx context.Context, activeMACs []string, ts int64) error
+	UpsertClientIPs(ctx context.Context, macIPs map[string]string, ts int64) error
 	InsertClientPresenceSample(ctx context.Context, c store.ClientPresenceSample) error
 	InsertClientEvent(ctx context.Context, ev store.ClientEvent) error
 	UpsertDeviceLogs(ctx context.Context, entries []store.DeviceLogInput, seenAt int64) (int, error)

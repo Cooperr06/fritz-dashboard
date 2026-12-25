@@ -96,6 +96,10 @@ func (s *Store) ComputeRollups(ctx context.Context, now int64) error {
 // PruneRetention deletes rows older than the configured retention windows and expired sessions.
 func (s *Store) PruneRetention(ctx context.Context, now int64, cfg RetentionConfig) error {
 	const day = int64(86400)
+	ipDays := cfg.RawDays
+	if ipDays < 30 {
+		ipDays = 30
+	}
 	deletes := []struct {
 		query string
 		arg   int64
@@ -107,6 +111,7 @@ func (s *Store) PruneRetention(ctx context.Context, now int64, cfg RetentionConf
 		{`DELETE FROM box_resource_samples WHERE ts < ?`, now - int64(cfg.RawDays)*day},
 		{`DELETE FROM client_presence_samples WHERE ts < ?`, now - int64(cfg.RawDays)*day},
 		{`DELETE FROM wlan_samples WHERE ts < ?`, now - int64(cfg.RawDays)*day},
+		{`DELETE FROM client_ip_history WHERE last_seen < ?`, now - int64(ipDays)*day},
 		{`DELETE FROM wan_events WHERE ts < ?`, now - int64(cfg.LogDays)*day},
 		{`DELETE FROM client_events WHERE ts < ?`, now - int64(cfg.LogDays)*day},
 		{`DELETE FROM device_logs WHERE ts < ?`, now - int64(cfg.LogDays)*day},

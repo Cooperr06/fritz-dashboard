@@ -161,8 +161,15 @@ func (s *Store) UpsertDeviceLogs(ctx context.Context, entries []DeviceLogInput, 
 	return len(entries), nil
 }
 
-// QueryDeviceLogs returns paginated, category-filtered, substring-searched device logs.
+// QueryDeviceLogs returns paginated, category-filtered, substring-searched device logs
+// ordered newest-first.
 func (s *Store) QueryDeviceLogs(ctx context.Context, category, query string, limit, offset int) ([]DeviceLogRow, int, error) {
+	return s.QueryDeviceLogsSorted(ctx, category, query, "ts", "desc", limit, offset)
+}
+
+// QueryDeviceLogsSorted returns paginated, category-filtered, substring-searched
+// device logs with allowlisted sorting.
+func (s *Store) QueryDeviceLogsSorted(ctx context.Context, category, query, sortBy, sortDir string, limit, offset int) ([]DeviceLogRow, int, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -173,6 +180,21 @@ func (s *Store) QueryDeviceLogs(ctx context.Context, category, query string, lim
 		offset = 0
 	}
 
+	var orderCol string
+	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case "category":
+		orderCol = "category"
+	case "message":
+		orderCol = "message"
+	default:
+		orderCol = "ts"
+	}
+
+	dir := "DESC"
+	if strings.EqualFold(strings.TrimSpace(sortDir), "asc") {
+		dir = "ASC"
+	}
+
 	var conds []string
 	var args []any
 	if category != "" && category != "all" {
@@ -180,9 +202,9 @@ func (s *Store) QueryDeviceLogs(ctx context.Context, category, query string, lim
 		args = append(args, category)
 	}
 	if q := strings.TrimSpace(query); q != "" {
-		esc := escapeLike(q)
-		conds = append(conds, "message LIKE ? ESCAPE '\\'")
-		args = append(args, "%"+esc+"%")
+		pattern := "%" + escapeLike(q) + "%"
+		conds = append(conds, "(message LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')")
+		args = append(args, pattern, pattern)
 	}
 	where := ""
 	if len(conds) > 0 {
@@ -196,7 +218,7 @@ func (s *Store) QueryDeviceLogs(ctx context.Context, category, query string, lim
 	}
 
 	dataArgs := append(append([]any{}, args...), limit, offset)
-	dataQ := fmt.Sprintf("SELECT id, ts, category, message FROM device_logs %s ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?", where)
+	dataQ := fmt.Sprintf("SELECT id, ts, category, message FROM device_logs %s ORDER BY %s %s, id %s LIMIT ? OFFSET ?", where, orderCol, dir, dir)
 	rows, err := s.db.QueryContext(ctx, dataQ, dataArgs...)
 	if err != nil {
 		return nil, 0, err

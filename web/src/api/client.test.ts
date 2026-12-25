@@ -146,4 +146,44 @@ describe('api client', () => {
     await expect(api.login({ username: 'viewer', password: 'bad' })).rejects.toBeInstanceOf(ApiError);
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
+
+  it('requests GET /api/devices with optional background header', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        hosts: [],
+        summary: { total: 0, active: 0, offline: 0, lan: 0, wifi: 0, guest: 0, vpn: 0 },
+      }),
+    );
+
+    const res = await api.devices(undefined, true);
+    expect(res.hosts).toEqual([]);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('/api/devices');
+    expect(init?.method).toBe('GET');
+    const headers = init?.headers as Record<string, string>;
+    expect(headers['X-Fritz-Background-Refresh']).toBe('1');
+  });
+
+  it('includes sort_by and sort_dir query params on api.logs only when provided', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ total: 0, limit: 50, offset: 0, entries: [] }));
+    fetchMock.mockResolvedValueOnce(jsonResponse({ total: 0, limit: 50, offset: 0, entries: [] }));
+
+    await api.logs({ category: 'all', q: 'dhcp', limit: 50, offset: 0 });
+    await api.logs({
+      category: 'wifi',
+      q: '',
+      limit: 25,
+      offset: 50,
+      sort_by: 'message',
+      sort_dir: 'asc',
+    });
+
+    const firstUrl = String(fetchMock.mock.calls[0]![0]);
+    const secondUrl = String(fetchMock.mock.calls[1]![0]);
+
+    expect(firstUrl).toBe('/api/logs?category=all&q=dhcp&limit=50&offset=0');
+    expect(secondUrl).toBe(
+      '/api/logs?category=wifi&q=&limit=25&offset=50&sort_by=message&sort_dir=asc',
+    );
+  });
 });
