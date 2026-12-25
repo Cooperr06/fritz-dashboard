@@ -238,26 +238,40 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("store: alter client_presence_samples: %w", err)
 		}
 	}
-	// One-time idempotent backfill of client_state from client_events so
-	// LoadClientStates does not scan client_events on every slow-tier poll.
-	if _, err := s.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO client_state (mac, first_seen, last_seen)
-		SELECT UPPER(mac), MIN(ts), MAX(ts)
-		FROM client_events
-		WHERE event_type IN ('online', 'offline') AND mac != ''
-		GROUP BY UPPER(mac)
-	`); err != nil {
-		return fmt.Errorf("store: backfill client_state: %w", err)
+	var userVersion int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&userVersion); err != nil {
+		return fmt.Errorf("store: read user_version: %w", err)
 	}
-	// One-time idempotent backfill of client_ip_history from client_events.
-	if _, err := s.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO client_ip_history (mac, ip, first_seen, last_seen)
-		SELECT UPPER(mac), ip, MIN(ts), MAX(ts)
-		FROM client_events
-		WHERE mac != '' AND ip != ''
-		GROUP BY UPPER(mac), ip
-	`); err != nil {
-		return fmt.Errorf("store: backfill client_ip_history: %w", err)
+	if userVersion < 1 {
+		// One-time idempotent backfill of client_state from client_events so
+		// LoadClientStates does not scan client_events on every slow-tier poll.
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT OR IGNORE INTO client_state (mac, first_seen, last_seen)
+			SELECT UPPER(TRIM(mac)), MIN(ts), MAX(ts)
+			FROM client_events
+			WHERE event_type IN ('online', 'offline') AND TRIM(mac) != ''
+			GROUP BY UPPER(TRIM(mac))
+		`); err != nil {
+			return fmt.Errorf("store: backfill client_state: %w", err)
+		}
+		if _, err := s.db.ExecContext(ctx, `PRAGMA user_version = 1`); err != nil {
+			return fmt.Errorf("store: set user_version 1: %w", err)
+		}
+	}
+	if userVersion < 2 {
+		// One-time idempotent backfill of client_ip_history from client_events.
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT OR IGNORE INTO client_ip_history (mac, ip, first_seen, last_seen)
+			SELECT UPPER(TRIM(mac)), TRIM(ip), MIN(ts), MAX(ts)
+			FROM client_events
+			WHERE TRIM(mac) != '' AND TRIM(ip) != ''
+			GROUP BY UPPER(TRIM(mac)), TRIM(ip)
+		`); err != nil {
+			return fmt.Errorf("store: backfill client_ip_history: %w", err)
+		}
+		if _, err := s.db.ExecContext(ctx, `PRAGMA user_version = 2`); err != nil {
+			return fmt.Errorf("store: set user_version 2: %w", err)
+		}
 	}
 	return nil
 }

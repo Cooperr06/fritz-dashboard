@@ -47,6 +47,18 @@ export interface EventStreamState {
   revisions: StreamRevisions;
 }
 
+export function shouldPauseOnMount(visibilityState: DocumentVisibilityState | undefined): boolean {
+  return visibilityState === 'hidden';
+}
+
+export function shouldReconnectOnPageShow(
+  persisted: boolean,
+  isPaused: boolean,
+  visibilityState: DocumentVisibilityState | undefined,
+): boolean {
+  return (persisted || isPaused) && visibilityState !== 'hidden';
+}
+
 export function useEventStream(enabled: boolean): EventStreamState {
   const [status, setStatus] = useState<StreamStatus>('connecting');
   const [latestTraffic, setLatestTraffic] = useState<TrafficEventPayload | null>(null);
@@ -233,21 +245,43 @@ export function useEventStream(enabled: boolean): EventStreamState {
     };
 
     const handlePageHide = () => {
+      pausedRef.current = true;
+      setStatus('paused');
       clearHideTimer();
       clearTimer();
       abortProbe();
       closeSource();
     };
 
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (closed) return;
+      const visibility = typeof document !== 'undefined' ? document.visibilityState : undefined;
+      if (shouldReconnectOnPageShow(event.persisted, pausedRef.current, visibility)) {
+        clearHideTimer();
+        pausedRef.current = false;
+        attemptRef.current = 0;
+        connect();
+        bumpAllRevisions();
+      }
+    };
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
 
-    connect();
+    const initialVisibility = typeof document !== 'undefined' ? document.visibilityState : undefined;
+    if (shouldPauseOnMount(initialVisibility)) {
+      pausedRef.current = true;
+      setStatus('paused');
+    } else {
+      connect();
+    }
 
     return () => {
       closed = true;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
       clearHideTimer();
       clearTimer();
       abortProbe();

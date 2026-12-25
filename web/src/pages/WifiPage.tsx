@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Radio, Wifi } from 'lucide-react';
 import type { EChartsCoreOption } from 'echarts/core';
 import { api } from '../api/client';
 import type { StreamRevisions } from '../api/useEventStream';
+import { useSseReload } from '../hooks/useSseReload';
 import type { TimeRange, WifiResponse, WifiStation } from '../types/api';
 import { bucketLabelForRange, bucketTimeSeries } from '../utils/chartBuckets';
+import { buildStackedBarTooltipFormatter } from '../utils/chartTooltip';
 import { formatNumber, formatShortTime, normalizeBandLabel } from '../utils/format';
 import { ipv4ToNumber } from '../utils/table';
 import type { ThemeMode } from '../utils/theme';
@@ -25,14 +27,6 @@ interface WifiPageProps {
   theme: ThemeMode;
   revisions: StreamRevisions;
   onOpenDevice: (mac: string) => void;
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function average(values: number[]): number {
@@ -63,25 +57,7 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
   );
 
   const revSum = revisions.wlan;
-  const prevRevRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
-    prevRevRef.current = revSum;
-
-    const controller = new AbortController();
-    if (!isSseReload) {
-      void load(controller.signal, false);
-      return () => controller.abort();
-    }
-    const timer = window.setTimeout(() => {
-      void load(controller.signal, true);
-    }, 150);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revSum]);
+  useSseReload(load, revSum);
 
   const bucketedAssociations = useMemo(() => {
     const series = data?.associations_series ?? [];
@@ -157,40 +133,7 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
         backgroundColor: tokens.tooltipBg,
         borderColor: tokens.tooltipBorder,
         textStyle: { color: tokens.tooltipText, fontSize: 12 },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params)
-            ? (params as Array<{
-                axisValueLabel?: string;
-                seriesName?: string;
-                value?: number;
-                color?: string;
-              }>)
-            : [];
-          if (items.length === 0) return '';
-          const header = escapeHtml(String(items[0]?.axisValueLabel ?? ''));
-          let total = 0;
-          const rows = items.map((it) => {
-            const val = typeof it.value === 'number' && Number.isFinite(it.value) ? it.value : 0;
-            total += val;
-            const color = escapeHtml(String(it.color ?? tokens.muted));
-            const name = escapeHtml(String(it.seriesName ?? ''));
-            return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:2px;">
-              <span style="display:inline-flex;align-items:center;gap:6px;">
-                <span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${color};"></span>
-                <span>${name}</span>
-              </span>
-              <span style="font-variant-numeric:tabular-nums;">${val}</span>
-            </div>`;
-          });
-          return `<div style="font-size:12px;">
-            <div style="font-weight:600;margin-bottom:4px;">${header}</div>
-            ${rows.join('')}
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:6px;padding-top:4px;border-top:1px solid ${tokens.tooltipBorder};font-weight:700;">
-              <span>Total Wi-Fi</span>
-              <span style="font-variant-numeric:tabular-nums;">${total}</span>
-            </div>
-          </div>`;
-        },
+        formatter: buildStackedBarTooltipFormatter('Total Wi-Fi'),
       },
       legend: { top: 0, textStyle: { color: tokens.muted, fontSize: 11 } },
       xAxis: {
@@ -446,7 +389,7 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
           {bucketedAssociations.length === 0 ? (
             <EmptyState compact title="No association history available in selected range" />
           ) : (
-            <EChart option={associationsOption} height={255} />
+            <EChart option={associationsOption} height={255} resetKey={`${theme}:${range}`} />
           )}
         </div>
       </Card>
@@ -457,6 +400,7 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
         subtitle={`${data.stations.length} stations connected`}
         searchPlaceholder="Search station, band, signal, IP…"
         rows={filteredStations}
+        totalCount={data.stations.length}
         columns={stationColumns}
         rowKey={(st) => `${st.mac}-${st.band}`}
         defaultSort={{ key: 'signal', dir: 'desc' }}
@@ -473,6 +417,7 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
                 <button
                   key={b}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setBandFilter(value)}
                   className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition ${
                     active

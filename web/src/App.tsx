@@ -74,7 +74,7 @@ function parseRoute(pathname: string): ParsedRoute {
       ? LEGACY_DEVICE_ROUTE_PREFIX
       : null;
   if (prefix) {
-    const rawMac = pathname.slice(prefix.length);
+    const rawMac = pathname.slice(prefix.length).replace(/\/+$/, '');
     if (rawMac.trim() !== '') {
       try {
         return { navPath: '/devices', deviceMac: decodeURIComponent(rawMac).trim().toUpperCase() };
@@ -99,6 +99,7 @@ export function App() {
     const section = parseHashSection(window.location.hash);
     return section ? { section, seq: 1 } : null;
   });
+  const scrollSeqRef = useRef(scrollSection ? 1 : 0);
   const [range, setRange] = useState<TimeRange>('24h');
   const [deviceBadge, setDeviceBadge] = useState<{
     model: string;
@@ -114,7 +115,7 @@ export function App() {
       window.history.pushState(null, '', nextUrl);
     }
     if (section) {
-      setScrollSection((prev) => ({ section, seq: (prev?.seq ?? 0) + 1 }));
+      setScrollSection({ section, seq: ++scrollSeqRef.current });
     } else {
       setScrollSection(null);
     }
@@ -136,7 +137,7 @@ export function App() {
     const onPopState = () => {
       setRoute(parseRoute(window.location.pathname));
       const section = parseHashSection(window.location.hash);
-      setScrollSection((prev) => (section ? { section, seq: (prev?.seq ?? 0) + 1 } : null));
+      setScrollSection(section ? { section, seq: ++scrollSeqRef.current } : null);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -249,7 +250,7 @@ export function App() {
           const parsed = parseRoute(window.location.pathname);
           setRoute(parsed);
           const section = parseHashSection(window.location.hash);
-          setScrollSection((prev) => (section ? { section, seq: (prev?.seq ?? 0) + 1 } : null));
+          setScrollSection(section ? { section, seq: ++scrollSeqRef.current } : null);
           const canonical = parsed.deviceMac
             ? `${DEVICE_ROUTE_PREFIX}${encodeURIComponent(parsed.deviceMac)}`
             : `${parsed.navPath}${window.location.hash}`;
@@ -279,6 +280,7 @@ export function App() {
       <Suspense fallback={<PageSkeleton cards={4} charts={2} />}>
         {route.deviceMac ? (
           <DeviceDetailPage
+            key={route.deviceMac}
             mac={route.deviceMac}
             revisions={stream.revisions}
             onBack={() => navigate('/devices')}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"strings"
 )
 
@@ -92,10 +93,10 @@ func (s *Store) QueryDSLSeries(ctx context.Context, fromTS, toTS int64) ([]DSLSa
 			UpCurrKBPS:   upC / ni,
 			DownMaxKBPS:  downM / ni,
 			UpMaxKBPS:    upM / ni,
-			SNRDownDB:    snrD / n,
-			SNRUpDB:      snrU / n,
-			AttnDownDB:   attnD / n,
-			AttnUpDB:     attnU / n,
+			SNRDownDB:    roundOneDecimal(snrD / n),
+			SNRUpDB:      roundOneDecimal(snrU / n),
+			AttnDownDB:   roundOneDecimal(attnD / n),
+			AttnUpDB:     roundOneDecimal(attnU / n),
 			FECErrors:    end.FECErrors,
 			CRCErrors:    end.CRCErrors,
 			ESErrors:     end.ESErrors,
@@ -186,8 +187,12 @@ func avgOptFloat(b []BoxResourceSample, get func(BoxResourceSample) *float64) *f
 	if cnt == 0 {
 		return nil
 	}
-	avg := sum / float64(cnt)
+	avg := roundOneDecimal(sum / float64(cnt))
 	return &avg
+}
+
+func roundOneDecimal(v float64) float64 {
+	return math.Round(v*10) / 10
 }
 
 func nullFloatPtr(nf sql.NullFloat64) *float64 {

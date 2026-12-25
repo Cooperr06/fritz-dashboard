@@ -12,6 +12,7 @@ import {
 import type { EChartsCoreOption } from 'echarts/core';
 import { api } from '../api/client';
 import type { StreamRevisions } from '../api/useEventStream';
+import { useSseReload } from '../hooks/useSseReload';
 import type { DslResponse, InternetResponse, TimeRange } from '../types/api';
 import {
   formatDb,
@@ -99,25 +100,7 @@ export function InternetDslPage({
   );
 
   const revSum = revisions.wan + revisions.dsl;
-  const prevRevRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
-    prevRevRef.current = revSum;
-
-    const controller = new AbortController();
-    if (!isSseReload) {
-      void load(controller.signal, false);
-      return () => controller.abort();
-    }
-    const timer = window.setTimeout(() => {
-      void load(controller.signal, true);
-    }, 150);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revSum]);
+  useSseReload(load, revSum);
 
   useEffect(() => {
     if (!scrollSection || loading) return;
@@ -525,7 +508,8 @@ export function InternetDslPage({
       {
         key: 'lease_duration',
         label: 'Lease',
-        sortValue: (pm) => pm.lease_duration,
+        sortValue: (pm) =>
+          pm.lease_duration > 0 ? pm.lease_duration : Number.MAX_SAFE_INTEGER,
         searchValue: (pm) => (pm.lease_duration > 0 ? formatDuration(pm.lease_duration) : 'Permanent'),
         cellClassName: 'font-mono text-slate-500 tabular-nums dark:text-slate-400 whitespace-nowrap',
         render: (pm) => (pm.lease_duration > 0 ? formatDuration(pm.lease_duration) : 'Permanent'),
@@ -606,7 +590,7 @@ export function InternetDslPage({
               description="Data points appear as the collector records WAN traffic."
             />
           ) : (
-            <EChart option={throughputOption} height={290} />
+            <EChart option={throughputOption} height={290} resetKey={`${theme}:${range}`} />
           )}
         </div>
       </Card>
@@ -622,7 +606,7 @@ export function InternetDslPage({
           {!internet || internet.daily_volume.length === 0 ? (
             <EmptyState compact title="No daily volume history available yet" />
           ) : (
-            <EChart option={dailyVolumeOption} height={240} />
+            <EChart option={dailyVolumeOption} height={240} resetKey={`${theme}:${range}`} />
           )}
         </div>
       </Card>
@@ -689,7 +673,7 @@ export function InternetDslPage({
                 {dsl.series.length === 0 ? (
                   <EmptyState compact title="No DSL sync history" />
                 ) : (
-                  <EChart option={dslSyncOption} height={240} />
+                  <EChart option={dslSyncOption} height={240} resetKey={`${theme}:${range}`} />
                 )}
               </div>
             </Card>
@@ -699,7 +683,7 @@ export function InternetDslPage({
                 {dsl.series.length === 0 ? (
                   <EmptyState compact title="No DSL SNR history" />
                 ) : (
-                  <EChart option={dslSnrOption} height={240} />
+                  <EChart option={dslSnrOption} height={240} resetKey={`${theme}:${range}`} />
                 )}
               </div>
             </Card>
@@ -749,7 +733,7 @@ export function InternetDslPage({
               {dsl.series.length < 2 ? (
                 <EmptyState compact title="Not enough samples to compute error deltas yet" />
               ) : (
-                <EChart option={dslErrorOption} height={210} />
+                <EChart option={dslErrorOption} height={210} resetKey={`${theme}:${range}`} />
               )}
             </div>
           </Card>

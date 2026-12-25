@@ -34,7 +34,7 @@
 
 # Architecture & Key References
 
-- [System Architecture](docs/architecture.md) — runtime topology, single static Go binary with embedded SPA, SQLite schema (13 tables), 4-tier collector, SSE stream, auth flow, and container hardening.
+- [System Architecture](docs/architecture.md) — runtime topology, single static Go binary with embedded SPA, SQLite schema (14 tables), 4-tier collector, SSE stream, auth flow, and container hardening.
 - [FRITZ!Box API Specification](docs/fritzbox-api-spec.md) — verified read-only TR-064 and UPnP IGD/IGD2 allowlists, secondary XML/JSON endpoints, authentication protocol, optional `ecoStat` metrics, and known parser gotchas.
 
 # Orchestration & Pre-Push Verification

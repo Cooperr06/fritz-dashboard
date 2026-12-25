@@ -17,33 +17,34 @@ const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
 /**
  * Convert a dotted IPv4 address string to an unsigned 32-bit integer for numeric sorting.
- * Returns `Number.MAX_SAFE_INTEGER` for empty, IPv6, or invalid IPv4 strings so they sort last.
+ * Returns `null` for empty, IPv6, or invalid IPv4 strings so they always sort last.
  */
-export function ipv4ToNumber(ip: string): number {
+export function ipv4ToNumber(ip: string): number | null {
   const trimmed = ip.trim();
   const match = IPV4_PATTERN.exec(trimmed);
-  if (!match) return Number.MAX_SAFE_INTEGER;
+  if (!match) return null;
   const a = Number(match[1]);
   const b = Number(match[2]);
   const c = Number(match[3]);
   const d = Number(match[4]);
   if (a > 255 || b > 255 || c > 255 || d > 255) {
-    return Number.MAX_SAFE_INTEGER;
+    return null;
   }
   return ((a * 256 + b) * 256 + c) * 256 + d;
 }
 
-function isEmptySortValue(value: SortValue): value is null | undefined {
+function isEmptySortValue(value: SortValue): value is null | undefined | '' {
   return (
     value === null ||
     value === undefined ||
-    (typeof value === 'number' && Number.isNaN(value))
+    (typeof value === 'number' && Number.isNaN(value)) ||
+    (typeof value === 'string' && value.trim() === '')
   );
 }
 
 /**
  * Compare two cell values for sorting.
- * Null, undefined, and NaN values always sort last regardless of direction.
+ * Null, undefined, NaN, and empty/whitespace-only string values always sort last regardless of direction.
  */
 export function compareSortValues(
   a: SortValue,

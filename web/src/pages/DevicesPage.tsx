@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Activity,
   Laptop,
@@ -17,6 +17,15 @@ import {
   normalizeBandLabel,
 } from '../utils/format';
 import { ipv4ToNumber } from '../utils/table';
+import {
+  classifyHost,
+  getHostSignalDbm,
+  getHostSignalPercent,
+  getHostSignalSortScore,
+  isWifiHost,
+} from '../utils/hosts';
+import { isMasterRole } from '../utils/meshLayout';
+import { useSseReload } from '../hooks/useSseReload';
 import type { RoutePath } from '../components/AppShell';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { SignalBars } from '../components/SignalBars';
@@ -38,39 +47,6 @@ type DeviceSortKey =
   | 'speed'
   | 'signal'
   | 'last_seen';
-
-function isWifiHost(host: DevicesListHost): boolean {
-  const s = `${host.interface} ${host.band}`.toLowerCase();
-  return (
-    s.includes('wi-fi') ||
-    s.includes('wifi') ||
-    s.includes('wlan') ||
-    s.includes('802.11') ||
-    s.includes('2.4') ||
-    s.includes('5g') ||
-    s.includes('6g')
-  );
-}
-
-function getHostSignalPercent(host: DevicesListHost): number | null {
-  return typeof host.signal_percent === 'number' && host.signal_percent > 0
-    ? host.signal_percent
-    : null;
-}
-
-function getHostSignalDbm(host: DevicesListHost): number | null {
-  if (host.signal_dbm === null || host.signal_dbm === 0) return null;
-  if (host.signal_percent === 0 && host.signal_dbm <= -100) return null;
-  return host.signal_dbm;
-}
-
-function signalSortScore(host: DevicesListHost): number | null {
-  const pct = getHostSignalPercent(host);
-  if (pct !== null) return pct;
-  const dbm = getHostSignalDbm(host);
-  if (dbm !== null) return dbm + 100;
-  return null;
-}
 
 function connectionLabel(host: DevicesListHost): string {
   if (isWifiHost(host)) return 'Wi-Fi';
@@ -99,41 +75,36 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
   }, []);
 
   const revSum = revisions.clients + revisions.wlan;
-  const prevRevRef = useRef<number | null>(null);
+  useSseReload(load, revSum);
 
-  useEffect(() => {
-    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
-    prevRevRef.current = revSum;
-
-    const controller = new AbortController();
-    if (!isSseReload) {
-      void load(controller.signal, false);
-      return () => controller.abort();
-    }
-    const timer = window.setTimeout(() => {
-      void load(controller.signal, true);
-    }, 150);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revSum]);
-
-  const hosts = data?.hosts ?? [];
+  const hosts = useMemo(() => data?.hosts ?? [], [data?.hosts]);
 
   const summary = useMemo(() => {
-    if (data?.summary) return data.summary;
     let active = 0;
     let lan = 0;
     let wifi = 0;
     let guest = 0;
     let vpn = 0;
+    let activeLan = 0;
+    let activeWifi = 0;
+    let activeGuest = 0;
+    let activeVpn = 0;
     for (const h of hosts) {
       if (h.active) active += 1;
-      if (isWifiHost(h)) wifi += 1;
-      else lan += 1;
-      if (h.guest) guest += 1;
-      if (h.vpn) vpn += 1;
+      const category = classifyHost(h);
+      if (category === 'lan') {
+        lan += 1;
+        if (h.active) activeLan += 1;
+      } else if (category === 'wifi') {
+        wifi += 1;
+        if (h.active) activeWifi += 1;
+      } else if (category === 'guest') {
+        guest += 1;
+        if (h.active) activeGuest += 1;
+      } else if (category === 'vpn') {
+        vpn += 1;
+        if (h.active) activeVpn += 1;
+      }
     }
     return {
       total: hosts.length,
@@ -143,8 +114,12 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
       wifi,
       guest,
       vpn,
+      activeLan,
+      activeWifi,
+      activeGuest,
+      activeVpn,
     };
-  }, [data?.summary, hosts]);
+  }, [hosts]);
 
   const filteredRows = useMemo(() => {
     switch (filter) {
@@ -153,15 +128,18 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
       case 'offline':
         return hosts.filter((h) => !h.active);
       case 'lan':
-        return hosts.filter((h) => !isWifiHost(h) && !h.vpn);
+        return hosts.filter((h) => classifyHost(h) === 'lan');
       case 'wifi':
-        return hosts.filter((h) => isWifiHost(h));
+        return hosts.filter((h) => classifyHost(h) === 'wifi');
       case 'guest':
-        return hosts.filter((h) => Boolean(h.guest));
+        return hosts.filter((h) => classifyHost(h) === 'guest');
       case 'vpn':
-        return hosts.filter((h) => Boolean(h.vpn));
+        return hosts.filter((h) => classifyHost(h) === 'vpn');
       case 'guest_vpn':
-        return hosts.filter((h) => Boolean(h.guest || h.vpn));
+        return hosts.filter((h) => {
+          const category = classifyHost(h);
+          return category === 'guest' || category === 'vpn';
+        });
       default:
         return hosts;
     }
@@ -176,15 +154,19 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
         searchValue: (row) => `${row.name} ${row.mac}`,
         render: (row) => (
           <div className="min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (row.mac) onOpenDevice(row.mac);
-              }}
-              className="block max-w-[240px] cursor-pointer truncate text-left font-medium text-cyan-700 hover:underline dark:text-cyan-300"
-            >
-              {row.name || row.mac || 'Unknown Device'}
-            </button>
+            {row.mac ? (
+              <button
+                type="button"
+                onClick={() => onOpenDevice(row.mac)}
+                className="block max-w-[240px] cursor-pointer truncate text-left font-medium text-cyan-700 hover:underline dark:text-cyan-300"
+              >
+                {row.name || row.mac}
+              </button>
+            ) : (
+              <span className="block max-w-[240px] truncate text-left font-medium text-slate-700 dark:text-slate-200">
+                {row.name || 'Unknown Device'}
+              </span>
+            )}
             <div className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
               {row.mac || '—'}
             </div>
@@ -256,24 +238,32 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
           if (!viaName) {
             return <span className="text-slate-400 dark:text-slate-500">—</span>;
           }
-          const isMaster = row.via_role === 'master' || !row.via_mac;
+          const isMaster = isMasterRole(row.via_role ?? '');
           const hopCount = row.hop_count ?? 0;
           return (
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  if (isMaster) {
-                    onNavigate('/system');
-                  } else if (row.via_mac) {
-                    onOpenDevice(row.via_mac);
-                  }
-                }}
-                className="inline-flex max-w-[180px] cursor-pointer items-center gap-1 truncate text-left font-medium text-cyan-700 hover:underline dark:text-cyan-300"
-              >
-                {isMaster ? <Router className="h-3.5 w-3.5 shrink-0" /> : null}
-                <span className="truncate">{viaName}</span>
-              </button>
+              {isMaster ? (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/system')}
+                  className="inline-flex max-w-[180px] cursor-pointer items-center gap-1 truncate text-left font-medium text-cyan-700 hover:underline dark:text-cyan-300"
+                >
+                  <Router className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{viaName}</span>
+                </button>
+              ) : row.via_mac ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenDevice(row.via_mac!)}
+                  className="inline-flex max-w-[180px] cursor-pointer items-center gap-1 truncate text-left font-medium text-cyan-700 hover:underline dark:text-cyan-300"
+                >
+                  <span className="truncate">{viaName}</span>
+                </button>
+              ) : (
+                <span className="inline-flex max-w-[180px] items-center gap-1 truncate font-medium text-slate-700 dark:text-slate-300">
+                  <span className="truncate">{viaName}</span>
+                </span>
+              )}
               {hopCount >= 2 ? (
                 <StatusPill tone="amber" className="px-2 py-0 text-[11px]">
                   {hopCount} hops
@@ -322,7 +312,7 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
         key: 'signal',
         label: 'Signal',
         align: 'right',
-        sortValue: (row) => signalSortScore(row),
+        sortValue: (row) => getHostSignalSortScore(row),
         searchValue: (row) => {
           const pct = getHostSignalPercent(row);
           const dbm = getHostSignalDbm(row);
@@ -407,6 +397,7 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
     label: string;
     value: number;
     hint: string;
+    activeHint?: string;
     icon: typeof Laptop;
     activeClass: string;
     valueClass: string;
@@ -447,6 +438,7 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
       label: 'LAN',
       value: summary.lan,
       hint: 'Wired Ethernet',
+      activeHint: `${summary.activeLan} active`,
       icon: Network,
       activeClass: 'border-cyan-500 ring-1 ring-cyan-500/30 dark:border-cyan-400',
       valueClass: 'text-cyan-600 dark:text-cyan-400',
@@ -457,6 +449,7 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
       label: 'Wi-Fi',
       value: summary.wifi,
       hint: 'Wireless stations',
+      activeHint: `${summary.activeWifi} active`,
       icon: Wifi,
       activeClass: 'border-emerald-500 ring-1 ring-emerald-500/30 dark:border-emerald-400',
       valueClass: 'text-emerald-600 dark:text-emerald-400',
@@ -467,6 +460,7 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
       label: 'Guest / VPN',
       value: summary.guest + summary.vpn,
       hint: `Guest ${summary.guest} · VPN ${summary.vpn}`,
+      activeHint: `${summary.activeGuest + summary.activeVpn} active`,
       icon: Shield,
       activeClass: 'border-cyan-500 ring-1 ring-cyan-500/30 dark:border-cyan-400',
       valueClass: 'text-amber-600 dark:text-amber-400',
@@ -510,8 +504,15 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
                 </span>
                 <Icon className="h-4 w-4 shrink-0 text-slate-400" />
               </div>
-              <div className={`mt-2 text-2xl font-bold tabular-nums ${card.valueClass}`}>
-                {card.value}
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className={`text-2xl font-bold tabular-nums ${card.valueClass}`}>
+                  {card.value}
+                </span>
+                {card.activeHint ? (
+                  <span className="text-[11px] font-medium text-emerald-600 tabular-nums dark:text-emerald-400">
+                    {card.activeHint}
+                  </span>
+                ) : null}
               </div>
               <div className="mt-1 truncate text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                 {card.hint}
@@ -528,6 +529,7 @@ export function DevicesPage({ revisions, onOpenDevice, onNavigate }: DevicesPage
         icon={<Laptop className="h-4 w-4" />}
         searchPlaceholder="Search name, MAC, IP, band, via…"
         rows={filteredRows}
+        totalCount={hosts.length}
         columns={columns}
         rowKey={(row, idx) => row.mac || `${row.ip}-${row.name}-${idx}`}
         defaultSort={{ key: 'status', dir: 'desc' }}

@@ -183,9 +183,9 @@ func (s *Store) QueryDeviceLogsSorted(ctx context.Context, category, query, sort
 	var orderCol string
 	switch strings.ToLower(strings.TrimSpace(sortBy)) {
 	case "category":
-		orderCol = "category"
+		orderCol = "category COLLATE NOCASE"
 	case "message":
-		orderCol = "message"
+		orderCol = "message COLLATE NOCASE"
 	default:
 		orderCol = "ts"
 	}
@@ -203,8 +203,8 @@ func (s *Store) QueryDeviceLogsSorted(ctx context.Context, category, query, sort
 	}
 	if q := strings.TrimSpace(query); q != "" {
 		pattern := "%" + escapeLike(q) + "%"
-		conds = append(conds, "(message LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')")
-		args = append(args, pattern, pattern)
+		conds = append(conds, "(message LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\' OR raw_time LIKE ? ESCAPE '\\')")
+		args = append(args, pattern, pattern, pattern)
 	}
 	where := ""
 	if len(conds) > 0 {

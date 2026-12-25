@@ -102,7 +102,7 @@ Left to right:
 3. **Router Model + FRITZ!OS Badge** (e.g., `FRITZ!Box 7590 · OS 8.02`, subtle amber dot if firmware update is available)
 4. **Live SSE Indicator Pill:**
    - Connected: emerald pulsing dot + `Live`
-   - Paused (hidden tab after `15s` grace period, allowing collector idle polling at `60s`): slate dot + `Paused` (resumes automatically when tab becomes visible)
+   - Paused (hidden tab after `15s` grace period, allowing collector idle polling at `60s`): slate dot + `Idle` (resumes automatically when tab becomes visible)
    - Reconnecting / disconnected: amber/rose dot + `Reconnecting` (automatic exponential backoff reconnect)
 5. **Global Time-Range Selector:** segmented control with `1h`, `6h`, `24h`, `7d`, `30d`, `90d`. Synced across all time-series views (`GET /api/*?range=...`).
 6. **Theme Toggle:** Sun/Moon button persisting choice to `localStorage`.
@@ -237,11 +237,11 @@ Device diagnostics, collector observability, resource trends, and persistent eve
 - **Box CPU / RAM / Temperature Chart (ECharts):**
   - Dual-axis time-series chart: CPU % and RAM % (0–100% left axis) + CPU temperature (°C right axis, amber).
   - If `FRITZ_ENABLE_WEBUI_METRICS=false` or the FRITZ!Box does not return `ecoStat` data, display a clean explanatory notice without throwing errors.
-- **Persistent Reboot-Surviving Event Log (`DataTable`):**
+- **Persistent Reboot-Surviving Event Log (server-paginated, server-sorted table — not client-side `DataTable`):**
   - Category filter tabs: `All`, `Internet`, `System`, `Wi-Fi`, `Telephony`, `USB`.
-  - Debounced (~300 ms) full-text cross-category search input querying `q` server-side across both `message` and `category`.
+  - Debounced (~300 ms) full-text cross-column search input querying `q` server-side across `message`, `category`, and raw timestamp (`raw_time`).
   - Server-side sortable columns (`sort_by=ts|category|message`, `sort_dir=asc|desc`).
-  - Paginated list/table (`limit`, `offset`) showing timestamp, category pill, and message text. Deduplicated in SQLite so historical events survive router restarts.
+  - Server-paginated list/table (`limit`, `offset`) showing timestamp, category pill, and message text. Deduplicated in SQLite so historical events survive router restarts.
 
 ### 7. `TelephonySmartHomePage` (`/telephony`)
 
@@ -301,7 +301,7 @@ All endpoints live under `/api`. Responses are UTF-8 JSON (`application/json`) e
 | `GET` | `/api/network/device?mac=` | Required | `200`, `400`, `401`, `404`, `500` | Single-device detail view (host, WLAN station, multi-hop mesh path + bottleneck rate, 30-day IP history, port forwards, transitions) |
 | `GET` | `/api/wifi?range=` | Required | `200`, `400`, `401`, `500` | Radio cards, connected stations, associations over time |
 | `GET` | `/api/system?range=` | Required | `200`, `400`, `401`, `500` | Device/firmware, NTP, USB/NAS, collector health, `ecoStat` history |
-| `GET` | `/api/logs?category=&q=&sort_by=&sort_dir=&limit=&offset=` | Required | `200`, `400`, `401`, `500` | Paginated, sortable, filterable, cross-category searchable reboot-surviving event log |
+| `GET` | `/api/logs?category=&q=&sort_by=&sort_dir=&limit=&offset=` | Required | `200`, `400`, `401`, `500` | Paginated, sortable, filterable, cross-column searchable reboot-surviving event log |
 | `GET` | `/api/telephony` | Required | `200`, `401`, `500` | VoIP numbers, DECT handsets, TAM, call list |
 | `GET` | `/api/smarthome` | Required | `200`, `401`, `500` | Smart Home device list and measurements |
 | `GET` | `/api/stream` | Required | `200`, `401` | Server-Sent Events stream for live updates |
@@ -373,10 +373,11 @@ Idempotent: destroys the session row if a valid session cookie is present and al
     "ddns": { "enabled": false, "provider": "", "domain": "", "status": "" },
     "myfritz": { "enabled": false, "state": "" }
   },
-  "port_mappings": [{ "enabled": true, "protocol": "TCP", "external_port": 443, "internal_client": "192.0.2.10", "internal_port": 443, "description": "HTTPS", "lease_duration": 0 }],
+  "port_mappings": [{ "enabled": true, "protocol": "TCP", "external_port": 443, "internal_client": "192.0.2.10", "internal_port": 443, "description": "HTTPS", "lease_duration": 0, "device_mac": "02:00:00:00:00:10", "device_name": "workstation" }],
   "wan_history": [{ "ts": 1735000000, "type": "reconnect", "old_value": "198.51.100.2", "new_value": "198.51.100.1" }]
 }
 ```
+`device_mac` and `device_name` on `port_mappings` entries are optional (`omitempty`) and included when a matching LAN host is found for `internal_client`.
 
 #### `GET /api/dsl?range=24h`
 ```json
@@ -427,7 +428,7 @@ Snapshot-backed inventory combining cached `hosts` and `mesh` snapshots with per
 ```
 
 #### `GET /api/network/device?mac=02:00:00:00:00:10`
-Returns `400` when `mac` is missing, `404` when no host, station, mesh node, or client transition matches the MAC address.
+Returns `400` when `mac` is missing, `404` when no host, station, mesh node, client transition, or `ip_history` entry matches the MAC address.
 ```json
 {
   "mac": "02:00:00:00:00:10",
@@ -483,7 +484,7 @@ Returns `400` when `mac` is missing, `404` when no host, station, mesh node, or 
 ```
 
 #### `GET /api/logs?category=all&q=&sort_by=ts&sort_dir=desc&limit=100&offset=0`
-Allowed `category` values: `all`, `internet`, `system`, `wifi`, `telephony`, `usb`. Allowed `sort_by` values: `ts`, `category`, `message` (default `ts`). Allowed `sort_dir` values: `asc`, `desc` (default `desc`). `q` performs a cross-category substring search across both `message` and `category`. `limit` max `500` (default `100`).
+Allowed `category` values: `all`, `internet`, `system`, `wifi`, `telephony`, `usb`. Allowed `sort_by` values: `ts`, `category`, `message` (default `ts`). Allowed `sort_dir` values: `asc`, `desc` (default `desc`). `q` performs a cross-column substring search across `message`, `category`, and raw timestamp (`raw_time`). `limit` max `500` (default `100`).
 ```json
 {
   "total": 420,

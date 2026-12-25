@@ -29,6 +29,20 @@ export interface DataTableProps<T, K extends string = string> {
   filterBar?: ReactNode;
   searchPlaceholder?: string;
   rows: readonly T[];
+  /**
+   * Optional unfiltered total row count when the caller applies external filters
+   * (such as chip filters) before passing `rows`.
+   *
+   * Subtitle contract:
+   * - If `subtitle` is omitted, always renders `${visible} of ${effectiveTotal} shown`.
+   * - If `subtitle` is provided and neither search nor external filtering reduced the count,
+   *   renders `subtitle`.
+   * - If `subtitle` is provided and the count is filtered:
+   *   - When `totalCount` is set or `subtitle` already contains `' of '`, renders
+   *     `${visible} of ${effectiveTotal} shown` to avoid double counting.
+   *   - Otherwise renders `${subtitle} · ${visible} of ${effectiveTotal} shown`.
+   */
+  totalCount?: number;
   columns: readonly DataTableColumn<T, K>[];
   rowKey: (row: T, idx: number) => string;
   defaultSort?: SortState<K>;
@@ -49,6 +63,7 @@ export function DataTable<T, K extends string = string>({
   filterBar,
   searchPlaceholder = 'Search all columns…',
   rows,
+  totalCount,
   columns,
   rowKey,
   defaultSort,
@@ -69,12 +84,20 @@ export function DataTable<T, K extends string = string>({
   );
 
   const hasSearch = search.trim().length > 0;
-  const isFiltered = hasSearch || visibleRows.length !== rows.length;
-  const effectiveSubtitle = subtitle
-    ? isFiltered
-      ? `${subtitle} · ${visibleRows.length} of ${rows.length}`
-      : subtitle
-    : `${visibleRows.length} of ${rows.length} shown`;
+  const effectiveTotal = totalCount ?? rows.length;
+  const countSummary = `${visibleRows.length} of ${effectiveTotal} shown`;
+  const effectiveSubtitle = useMemo(() => {
+    if (!subtitle) {
+      return countSummary;
+    }
+    if (visibleRows.length === effectiveTotal && !hasSearch) {
+      return subtitle;
+    }
+    if (totalCount !== undefined || subtitle.includes(' of ')) {
+      return countSummary;
+    }
+    return `${subtitle} · ${countSummary}`;
+  }, [subtitle, visibleRows.length, effectiveTotal, hasSearch, totalCount, countSummary]);
 
   const handleSortClick = (col: DataTableColumn<T, K>) => {
     const canSort = (col.sortable ?? true) && Boolean(col.sortValue);

@@ -85,7 +85,86 @@ func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func traceMeshPath(nodeID string, nodeByID map[string]collector.TopologyNode, links []collector.TopologyLink) ([]map[string]any, int, int, int) {
+type meshPeerDTO struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	MAC  string `json:"mac"`
+	IP   string `json:"ip"`
+	Role string `json:"role,omitempty"`
+}
+
+type meshLinkDTO struct {
+	Type          string `json:"type"`
+	Band          string `json:"band"`
+	RXMbps        int    `json:"rx_mbps"`
+	TXMbps        int    `json:"tx_mbps"`
+	SignalPercent int    `json:"signal_percent"`
+}
+
+type meshPathHopDTO struct {
+	From          meshPeerDTO `json:"from"`
+	To            meshPeerDTO `json:"to"`
+	Type          string      `json:"type"`
+	Band          string      `json:"band"`
+	RXMbps        int         `json:"rx_mbps"`
+	TXMbps        int         `json:"tx_mbps"`
+	SignalPercent int         `json:"signal_percent"`
+}
+
+type meshChildDTO struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	MAC           string `json:"mac"`
+	IP            string `json:"ip"`
+	Type          string `json:"type"`
+	Band          string `json:"band"`
+	RXMbps        int    `json:"rx_mbps"`
+	TXMbps        int    `json:"tx_mbps"`
+	SignalPercent int    `json:"signal_percent"`
+}
+
+type deviceMeshDTO struct {
+	InMesh          bool             `json:"in_mesh"`
+	NodeID          string           `json:"node_id"`
+	Name            string           `json:"name"`
+	IP              string           `json:"ip"`
+	Role            string           `json:"role"`
+	Depth           int              `json:"depth"`
+	Parent          *meshPeerDTO     `json:"parent"`
+	Link            *meshLinkDTO     `json:"link"`
+	Path            []meshPathHopDTO `json:"path"`
+	HopCount        int              `json:"hop_count"`
+	EffectiveRXMbps int              `json:"effective_rx_mbps"`
+	EffectiveTXMbps int              `json:"effective_tx_mbps"`
+	Children        []meshChildDTO   `json:"children"`
+}
+
+func traceMeshSummary(nodeID string, incomingByTarget map[string]collector.TopologyLink) (hopCount, effectiveRxMbps, effectiveTxMbps int) {
+	const maxHops = 32
+	visited := make(map[string]struct{})
+	cur := nodeID
+	for hopCount < maxHops {
+		visited[cur] = struct{}{}
+		lnk, ok := incomingByTarget[cur]
+		if !ok {
+			break
+		}
+		if _, seen := visited[lnk.Source]; seen {
+			break
+		}
+		hopCount++
+		if lnk.RXMbps > 0 && (effectiveRxMbps == 0 || lnk.RXMbps < effectiveRxMbps) {
+			effectiveRxMbps = lnk.RXMbps
+		}
+		if lnk.TXMbps > 0 && (effectiveTxMbps == 0 || lnk.TXMbps < effectiveTxMbps) {
+			effectiveTxMbps = lnk.TXMbps
+		}
+		cur = lnk.Source
+	}
+	return hopCount, effectiveRxMbps, effectiveTxMbps
+}
+
+func traceMeshPath(nodeID string, nodeByID map[string]collector.TopologyNode, links []collector.TopologyLink) ([]meshPathHopDTO, int, int, int) {
 	incomingByTarget := make(map[string]collector.TopologyLink, len(links))
 	for _, lnk := range links {
 		if _, exists := incomingByTarget[lnk.Target]; !exists {
@@ -95,9 +174,9 @@ func traceMeshPath(nodeID string, nodeByID map[string]collector.TopologyNode, li
 	return traceMeshPathIndexed(nodeID, nodeByID, incomingByTarget)
 }
 
-func traceMeshPathIndexed(nodeID string, nodeByID map[string]collector.TopologyNode, incomingByTarget map[string]collector.TopologyLink) ([]map[string]any, int, int, int) {
+func traceMeshPathIndexed(nodeID string, nodeByID map[string]collector.TopologyNode, incomingByTarget map[string]collector.TopologyLink) ([]meshPathHopDTO, int, int, int) {
 	const maxHops = 32
-	rev := make([]map[string]any, 0)
+	rev := make([]meshPathHopDTO, 0)
 	visited := make(map[string]struct{})
 	var effRX, effTX int
 
@@ -116,26 +195,26 @@ func traceMeshPathIndexed(nodeID string, nodeByID map[string]collector.TopologyN
 		if !okFrom || !okTo {
 			break
 		}
-		rev = append(rev, map[string]any{
-			"from": map[string]any{
-				"id":   fromNode.ID,
-				"name": fromNode.Name,
-				"mac":  fromNode.MAC,
-				"ip":   fromNode.IP,
-				"role": fromNode.Role,
+		rev = append(rev, meshPathHopDTO{
+			From: meshPeerDTO{
+				ID:   fromNode.ID,
+				Name: fromNode.Name,
+				MAC:  fromNode.MAC,
+				IP:   fromNode.IP,
+				Role: fromNode.Role,
 			},
-			"to": map[string]any{
-				"id":   toNode.ID,
-				"name": toNode.Name,
-				"mac":  toNode.MAC,
-				"ip":   toNode.IP,
-				"role": toNode.Role,
+			To: meshPeerDTO{
+				ID:   toNode.ID,
+				Name: toNode.Name,
+				MAC:  toNode.MAC,
+				IP:   toNode.IP,
+				Role: toNode.Role,
 			},
-			"type":           lnk.Type,
-			"band":           lnk.Band,
-			"rx_mbps":        lnk.RXMbps,
-			"tx_mbps":        lnk.TXMbps,
-			"signal_percent": lnk.SignalPercent,
+			Type:          lnk.Type,
+			Band:          lnk.Band,
+			RXMbps:        lnk.RXMbps,
+			TXMbps:        lnk.TXMbps,
+			SignalPercent: lnk.SignalPercent,
 		})
 		if lnk.RXMbps > 0 && (effRX == 0 || lnk.RXMbps < effRX) {
 			effRX = lnk.RXMbps
@@ -146,7 +225,7 @@ func traceMeshPathIndexed(nodeID string, nodeByID map[string]collector.TopologyN
 		cur = lnk.Source
 	}
 
-	hops := make([]map[string]any, len(rev))
+	hops := make([]meshPathHopDTO, len(rev))
 	for i := range rev {
 		hops[i] = rev[len(rev)-1-i]
 	}
@@ -203,7 +282,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 						item.ViaRole = parent.Role
 					}
 				}
-				_, hopCount, effRX, effTX := traceMeshPathIndexed(node.ID, nodeByID, incomingByTarget)
+				hopCount, effRX, effTX := traceMeshSummary(node.ID, incomingByTarget)
 				hc := hopCount
 				item.HopCount = &hc
 				if effRX > 0 {
@@ -300,7 +379,8 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 		transitions = []store.ClientEvent{}
 	}
 
-	ipHistory, err := s.store.GetClientIPHistory(ctx, mac, time.Now().Unix()-30*86400, 50)
+	now := time.Now().Unix()
+	ipHistory, err := s.store.GetClientIPHistory(ctx, mac, now-30*86400, 50)
 	if err != nil {
 		s.log.Warn("failed to query client IP history", "mac", mac, "err", err)
 		ipHistory = []store.ClientIPHistoryEntry{}
@@ -318,7 +398,8 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 		currentIP = strings.TrimSpace(meshNode.IP)
 	}
 
-	if currentIP != "" {
+	active := (host != nil && host.Active) || station != nil || meshNode != nil
+	if active && currentIP != "" {
 		found := false
 		for i := range ipHistory {
 			if strings.EqualFold(strings.TrimSpace(ipHistory[i].IP), currentIP) {
@@ -327,15 +408,10 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !found {
-			var firstSeen, lastSeen int64
-			if host != nil {
-				firstSeen = host.FirstSeen
-				lastSeen = host.LastSeen
-			}
 			entry := store.ClientIPHistoryEntry{
 				IP:        currentIP,
-				FirstSeen: firstSeen,
-				LastSeen:  lastSeen,
+				FirstSeen: now,
+				LastSeen:  now,
 				Current:   true,
 			}
 			ipHistory = append([]store.ClientIPHistoryEntry{entry}, ipHistory...)
@@ -350,77 +426,61 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 	var wan collector.WANSnapshot
 	s.loadJSONSnapshot(ctx, "wan", &wan)
 	portMappings := make([]fritz.PortMapping, 0)
-	if host != nil && host.IP != "" {
+	if currentIP != "" {
 		for _, pm := range wan.PortMappings {
-			if strings.EqualFold(strings.TrimSpace(pm.InternalClient), strings.TrimSpace(host.IP)) {
+			if strings.EqualFold(strings.TrimSpace(pm.InternalClient), currentIP) {
 				portMappings = append(portMappings, pm)
 			}
 		}
 	}
 
-	meshObj := map[string]any{
-		"in_mesh":           false,
-		"node_id":           "",
-		"name":              "",
-		"ip":                "",
-		"role":              "",
-		"depth":             0,
-		"parent":            nil,
-		"link":              nil,
-		"children":          []map[string]any{},
-		"path":              []map[string]any{},
-		"hop_count":         0,
-		"effective_rx_mbps": 0,
-		"effective_tx_mbps": 0,
+	meshObj := deviceMeshDTO{
+		Path:     []meshPathHopDTO{},
+		Children: []meshChildDTO{},
 	}
 	if meshNode != nil {
-		meshObj["in_mesh"] = true
-		meshObj["node_id"] = meshNode.ID
-		meshObj["name"] = meshNode.Name
-		meshObj["ip"] = meshNode.IP
-		meshObj["role"] = meshNode.Role
-		meshObj["depth"] = meshNode.Depth
-		children := make([]map[string]any, 0)
+		meshObj.InMesh = true
+		meshObj.NodeID = meshNode.ID
+		meshObj.Name = meshNode.Name
+		meshObj.IP = meshNode.IP
+		meshObj.Role = meshNode.Role
+		meshObj.Depth = meshNode.Depth
+		children := make([]meshChildDTO, 0)
 		for _, lnk := range topo.Links {
-			if lnk.Target == meshNode.ID {
-				if pNode, ok := nodeByID[lnk.Source]; ok {
-					meshObj["parent"] = map[string]any{
-						"id":   pNode.ID,
-						"name": pNode.Name,
-						"mac":  pNode.MAC,
-						"ip":   pNode.IP,
-						"role": pNode.Role,
-					}
-				}
-				meshObj["link"] = map[string]any{
-					"type":           lnk.Type,
-					"band":           lnk.Band,
-					"rx_mbps":        lnk.RXMbps,
-					"tx_mbps":        lnk.TXMbps,
-					"signal_percent": lnk.SignalPercent,
-				}
-			} else if lnk.Source == meshNode.ID {
+			if lnk.Source == meshNode.ID {
 				if cNode, ok := nodeByID[lnk.Target]; ok {
-					children = append(children, map[string]any{
-						"id":             cNode.ID,
-						"name":           cNode.Name,
-						"mac":            cNode.MAC,
-						"ip":             cNode.IP,
-						"type":           lnk.Type,
-						"band":           lnk.Band,
-						"rx_mbps":        lnk.RXMbps,
-						"tx_mbps":        lnk.TXMbps,
-						"signal_percent": lnk.SignalPercent,
+					children = append(children, meshChildDTO{
+						ID:            cNode.ID,
+						Name:          cNode.Name,
+						MAC:           cNode.MAC,
+						IP:            cNode.IP,
+						Type:          lnk.Type,
+						Band:          lnk.Band,
+						RXMbps:        lnk.RXMbps,
+						TXMbps:        lnk.TXMbps,
+						SignalPercent: lnk.SignalPercent,
 					})
 				}
 			}
 		}
-		meshObj["children"] = children
+		meshObj.Children = children
 		hops, hopCount, effRX, effTX := traceMeshPath(meshNode.ID, nodeByID, topo.Links)
-		meshObj["path"] = hops
-		meshObj["hop_count"] = hopCount
-		meshObj["effective_rx_mbps"] = effRX
-		meshObj["effective_tx_mbps"] = effTX
+		meshObj.Path = hops
+		meshObj.HopCount = hopCount
+		meshObj.EffectiveRXMbps = effRX
+		meshObj.EffectiveTXMbps = effTX
+		if len(hops) > 0 {
+			last := hops[len(hops)-1]
+			parent := last.From
+			meshObj.Parent = &parent
+			meshObj.Link = &meshLinkDTO{
+				Type:          last.Type,
+				Band:          last.Band,
+				RXMbps:        last.RXMbps,
+				TXMbps:        last.TXMbps,
+				SignalPercent: last.SignalPercent,
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

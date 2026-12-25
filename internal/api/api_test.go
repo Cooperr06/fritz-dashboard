@@ -902,3 +902,197 @@ func TestDevicesMeshPathIPHistoryPortMappingsAndLogSorting(t *testing.T) {
 		t.Fatalf("bad sort_dir = %d body=%s", rBadDir.StatusCode, bBadDir)
 	}
 }
+
+func TestTraceMeshPathEdgeCases(t *testing.T) {
+	// 1. Cycle guard: a -> b -> c -> a.
+	cycleNodes := map[string]collector.TopologyNode{
+		"a": {ID: "a", Name: "A", MAC: "02:00:00:00:00:0A", IP: "192.0.2.1"},
+		"b": {ID: "b", Name: "B", MAC: "02:00:00:00:00:0B", IP: "192.0.2.2"},
+		"c": {ID: "c", Name: "C", MAC: "02:00:00:00:00:0C", IP: "192.0.2.3"},
+	}
+	cycleLinks := []collector.TopologyLink{
+		{Source: "a", Target: "b", Type: "wifi", RXMbps: 500, TXMbps: 400},
+		{Source: "b", Target: "c", Type: "wifi", RXMbps: 300, TXMbps: 200},
+		{Source: "c", Target: "a", Type: "wifi", RXMbps: 100, TXMbps: 50},
+	}
+	hops, count, effRX, effTX := traceMeshPath("c", cycleNodes, cycleLinks)
+	if count != 2 || len(hops) != 2 || effRX != 300 || effTX != 200 {
+		t.Fatalf("cycle traceMeshPath = count=%d len=%d rx=%d tx=%d", count, len(hops), effRX, effTX)
+	}
+	incomingCycle := map[string]collector.TopologyLink{"b": cycleLinks[0], "c": cycleLinks[1], "a": cycleLinks[2]}
+	sCount, sRX, sTX := traceMeshSummary("c", incomingCycle)
+	if sCount != count || sRX != effRX || sTX != effTX {
+		t.Fatalf("cycle traceMeshSummary = (%d,%d,%d), want (%d,%d,%d)", sCount, sRX, sTX, count, effRX, effTX)
+	}
+
+	// 2. >32 hop guard: chain of 40 nodes (39 links).
+	deepNodes := make(map[string]collector.TopologyNode, 40)
+	deepLinks := make([]collector.TopologyLink, 0, 39)
+	incomingDeep := make(map[string]collector.TopologyLink, 39)
+	for i := 0; i < 40; i++ {
+		id := fmt.Sprintf("n%d", i)
+		deepNodes[id] = collector.TopologyNode{ID: id, Name: id}
+		if i > 0 {
+			lnk := collector.TopologyLink{
+				Source: fmt.Sprintf("n%d", i-1),
+				Target: id,
+				Type:   "wifi",
+				RXMbps: 1000 - i*10,
+				TXMbps: 900 - i*10,
+			}
+			deepLinks = append(deepLinks, lnk)
+			incomingDeep[id] = lnk
+		}
+	}
+	dHops, dCount, dRX, dTX := traceMeshPath("n39", deepNodes, deepLinks)
+	if dCount != 32 || len(dHops) != 32 || dRX != 610 || dTX != 510 {
+		t.Fatalf("deep traceMeshPath = count=%d len=%d rx=%d tx=%d", dCount, len(dHops), dRX, dTX)
+	}
+	dsCount, dsRX, dsTX := traceMeshSummary("n39", incomingDeep)
+	if dsCount != 32 || dsRX != 610 || dsTX != 510 {
+		t.Fatalf("deep traceMeshSummary = (%d,%d,%d), want (32,610,510)", dsCount, dsRX, dsTX)
+	}
+
+	// 3. Missing node handling.
+	partialNodes := map[string]collector.TopologyNode{
+		"orphan": {ID: "orphan", Name: "Orphan"},
+	}
+	partialLinks := []collector.TopologyLink{
+		{Source: "missing", Target: "orphan", Type: "lan", RXMbps: 1000, TXMbps: 1000},
+	}
+	mHops, mCount, mRX, mTX := traceMeshPath("orphan", partialNodes, partialLinks)
+	if mHops == nil || mCount != 0 || len(mHops) != 0 || mRX != 0 || mTX != 0 {
+		t.Fatalf("missing source node traceMeshPath = hops=%v count=%d rx=%d tx=%d", mHops, mCount, mRX, mTX)
+	}
+	uHops, uCount, uRX, uTX := traceMeshPath("unknown", partialNodes, partialLinks)
+	if uHops == nil || uCount != 0 || len(uHops) != 0 || uRX != 0 || uTX != 0 {
+		t.Fatalf("unknown target node traceMeshPath = hops=%v count=%d rx=%d tx=%d", uHops, uCount, uRX, uTX)
+	}
+}
+
+func TestNetworkDeviceEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "dev_edges.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Unix()
+	staleFirst := now - 10*86400
+	staleLast := now - 5*86400
+
+	_ = st.SaveSnapshot(ctx, "hosts", []byte(`[
+		{"mac":"02:00:00:00:00:55","name":"Offline-Unsaved","ip":"192.0.2.55","active":false,"interface":"Wi-Fi","first_seen":`+fmt.Sprint(staleFirst)+`,"last_seen":`+fmt.Sprint(staleLast)+`},
+		{"mac":"02:00:00:00:00:56","name":"Offline-Saved","ip":"192.0.2.56","active":false,"interface":"Wi-Fi","first_seen":`+fmt.Sprint(staleFirst)+`,"last_seen":`+fmt.Sprint(staleLast)+`},
+		{"mac":"02:00:00:00:00:66","name":"Active-Fresh-IP","ip":"192.0.2.66","active":true,"interface":"LAN","first_seen":`+fmt.Sprint(staleFirst)+`,"last_seen":`+fmt.Sprint(staleLast)+`}
+	]`), now)
+	_ = st.SaveSnapshot(ctx, "wlan", []byte(`{
+		"radios":[],
+		"stations":[{"mac":"02:00:00:00:00:77","ip":"192.0.2.77","name":"Station-Only","band":"5GHz","signal_dbm":-55,"speed_mbps":866}]
+	}`), now)
+	_ = st.SaveSnapshot(ctx, "wan", []byte(`{
+		"status":"Connected",
+		"provider":"ISP",
+		"ipv4":"198.51.100.1",
+		"dns_ipv4":[],
+		"dns_ipv6":[],
+		"port_mappings":[
+			{"enabled":true,"protocol":"TCP","external_port":8443,"internal_client":"192.0.2.77","internal_port":8443,"description":"StationSvc","lease_duration":0}
+		]
+	}`), now)
+	_ = st.SaveSnapshot(ctx, "mesh", []byte(`{"available":true,"nodes":[],"links":[]}`), now)
+
+	// Persist stale IP for offline host 02:00:00:00:00:56.
+	if err := st.UpsertClientIPs(ctx, map[string]string{"02:00:00:00:00:56": "192.0.2.56"}, staleLast); err != nil {
+		t.Fatalf("UpsertClientIPs: %v", err)
+	}
+
+	srv := NewServer(st, nil, nil, nil, nil, nil)
+	getDevice := func(mac string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.handleNetworkDevice(rec, httptest.NewRequest(http.MethodGet, "/api/network/device?mac="+mac, nil))
+		return rec
+	}
+
+	// 1. Offline host with unsaved stale IP must NOT synthesize a current entry.
+	recOff1 := getDevice("02:00:00:00:00:55")
+	if recOff1.Code != http.StatusOK {
+		t.Fatalf("offline unsaved = %d body=%s", recOff1.Code, recOff1.Body.String())
+	}
+	var off1Resp struct {
+		IPHistory []store.ClientIPHistoryEntry `json:"ip_history"`
+		Mesh      struct {
+			Path     json.RawMessage `json:"path"`
+			Children json.RawMessage `json:"children"`
+		} `json:"mesh"`
+	}
+	if err := json.Unmarshal(recOff1.Body.Bytes(), &off1Resp); err != nil {
+		t.Fatalf("unmarshal off1: %v", err)
+	}
+	if len(off1Resp.IPHistory) != 0 {
+		t.Fatalf("offline unsaved host must have empty ip_history, got %+v", off1Resp.IPHistory)
+	}
+	if string(off1Resp.Mesh.Path) != "[]" || string(off1Resp.Mesh.Children) != "[]" {
+		t.Fatalf("expected non-nil empty mesh slices, got path=%s children=%s", off1Resp.Mesh.Path, off1Resp.Mesh.Children)
+	}
+
+	// 2. Offline host with saved stale IP must NOT mark it current: true.
+	recOff2 := getDevice("02:00:00:00:00:56")
+	if recOff2.Code != http.StatusOK {
+		t.Fatalf("offline saved = %d body=%s", recOff2.Code, recOff2.Body.String())
+	}
+	var off2Resp struct {
+		IPHistory []store.ClientIPHistoryEntry `json:"ip_history"`
+	}
+	if err := json.Unmarshal(recOff2.Body.Bytes(), &off2Resp); err != nil {
+		t.Fatalf("unmarshal off2: %v", err)
+	}
+	if len(off2Resp.IPHistory) != 1 || off2Resp.IPHistory[0].Current {
+		t.Fatalf("offline saved host must not mark stale IP current, got %+v", off2Resp.IPHistory)
+	}
+
+	// 3. Active host with fresh unsaved IP gets FirstSeen == LastSeen == now (not stale host.FirstSeen or 0).
+	beforeReq := time.Now().Unix()
+	recAct := getDevice("02:00:00:00:00:66")
+	afterReq := time.Now().Unix()
+	if recAct.Code != http.StatusOK {
+		t.Fatalf("active fresh = %d body=%s", recAct.Code, recAct.Body.String())
+	}
+	var actResp struct {
+		IPHistory []store.ClientIPHistoryEntry `json:"ip_history"`
+	}
+	if err := json.Unmarshal(recAct.Body.Bytes(), &actResp); err != nil {
+		t.Fatalf("unmarshal active: %v", err)
+	}
+	if len(actResp.IPHistory) != 1 || !actResp.IPHistory[0].Current || actResp.IPHistory[0].IP != "192.0.2.66" {
+		t.Fatalf("unexpected active fresh ip_history: %+v", actResp.IPHistory)
+	}
+	entry := actResp.IPHistory[0]
+	if entry.FirstSeen != entry.LastSeen || entry.FirstSeen < beforeReq || entry.FirstSeen > afterReq || entry.FirstSeen == staleFirst {
+		t.Fatalf("expected synthesized entry timestamps at [%d..%d], got %+v", beforeReq, afterReq, entry)
+	}
+
+	// 4. Station-only device (host == nil) matches port mappings by currentIP and synthesizes current IP.
+	recSt := getDevice("02:00:00:00:00:77")
+	if recSt.Code != http.StatusOK {
+		t.Fatalf("station-only = %d body=%s", recSt.Code, recSt.Body.String())
+	}
+	var stResp struct {
+		Host         *collector.EnrichedHost      `json:"host"`
+		PortMappings []fritz.PortMapping          `json:"port_mappings"`
+		IPHistory    []store.ClientIPHistoryEntry `json:"ip_history"`
+	}
+	if err := json.Unmarshal(recSt.Body.Bytes(), &stResp); err != nil {
+		t.Fatalf("unmarshal station-only: %v", err)
+	}
+	if stResp.Host != nil {
+		t.Fatalf("expected host == nil for station-only device")
+	}
+	if len(stResp.PortMappings) != 1 || stResp.PortMappings[0].ExternalPort != 8443 || stResp.PortMappings[0].InternalClient != "192.0.2.77" {
+		t.Fatalf("expected port mapping match for station-only currentIP, got %+v", stResp.PortMappings)
+	}
+	if len(stResp.IPHistory) != 1 || !stResp.IPHistory[0].Current || stResp.IPHistory[0].IP != "192.0.2.77" || stResp.IPHistory[0].FirstSeen == 0 || stResp.IPHistory[0].FirstSeen != stResp.IPHistory[0].LastSeen {
+		t.Fatalf("unexpected station-only ip_history: %+v", stResp.IPHistory)
+	}
+}

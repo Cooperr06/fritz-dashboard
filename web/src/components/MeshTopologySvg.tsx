@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   Laptop,
@@ -14,18 +14,16 @@ import {
   X,
 } from 'lucide-react';
 import type { MeshLink, MeshNode, NetworkHost } from '../types/api';
+import { useMeshPanZoom } from '../hooks/useMeshPanZoom';
 import {
   MESH_MAX_SCALE,
   MESH_MIN_SCALE,
   buildEffectiveMeshGraph,
   computeActivePathIds,
-  computeFitViewport,
   computeMeshLayout,
   isWifiLink,
   nodeBoxWidth,
   shortLabel,
-  zoomMeshViewportAtPoint,
-  type MeshViewport,
   type PositionedNode,
 } from '../utils/meshLayout';
 import { EmptyState } from './StateBlocks';
@@ -39,7 +37,6 @@ interface MeshTopologySvgProps {
   onOpenSystem?: () => void;
 }
 
-const DRAG_THRESHOLD_PX = 5;
 const ZOOM_STEP_FACTOR = 1.2;
 
 export function MeshTopologySvg({
@@ -54,23 +51,6 @@ export function MeshTopologySvg({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
   const [expanded, setExpanded] = useState(false);
-  const [viewport, setViewport] = useState<MeshViewport>({ x: 0, y: 0, scale: 1 });
-  const [isDragging, setIsDragging] = useState(false);
-
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const viewportStateRef = useRef<MeshViewport>(viewport);
-  viewportStateRef.current = viewport;
-
-  const hasFittedRef = useRef(false);
-  const dragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-    moved: boolean;
-  } | null>(null);
-  const suppressNextClickRef = useRef(false);
 
   // Build effective topology: use mesh list if available, else derive a flat tree from active hosts.
   const graph = useMemo(
@@ -83,36 +63,33 @@ export function MeshTopologySvg({
     [graph, expandedParents],
   );
 
-  const fitToContainer = useCallback(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    setViewport(computeFitViewport(layout.width, layout.height, rect.width, rect.height, 24));
-    hasFittedRef.current = true;
-  }, [layout.width, layout.height]);
+  const hasNodes = graph.nodes.length > 0;
 
-  // Auto-fit once on initial layout measurement and whenever expanded mode toggles.
-  useEffect(() => {
-    hasFittedRef.current = false;
-    const raf = window.requestAnimationFrame(() => {
-      fitToContainer();
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [expanded, fitToContainer]);
+  const {
+    viewport,
+    isDragging,
+    viewportRef,
+    canvasContainerRef,
+    zoomBy,
+    fitToContainer,
+    consumeSuppressedClick,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onPointerCancel,
+  } = useMeshPanZoom({
+    layoutWidth: layout.width,
+    layoutHeight: layout.height,
+    expanded,
+    hasNodes,
+  });
 
-  // Keep fitted if container resizes before any user pan/zoom.
+  // Auto-close expanded overlay when graph becomes empty so body scroll lock never leaks.
   useEffect(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => {
-      if (!hasFittedRef.current) {
-        fitToContainer();
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [fitToContainer]);
+    if (!hasNodes && expanded) {
+      setExpanded(false);
+    }
+  }, [hasNodes, expanded]);
 
   // Escape closes expanded overlay and locks body scrolling while expanded.
   useEffect(() => {
@@ -131,92 +108,6 @@ export function MeshTopologySvg({
     };
   }, [expanded]);
 
-  // Non-passive wheel listener to zoom smoothly around the cursor position.
-  useEffect(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const rect = el.getBoundingClientRect();
-      const anchorX = e.clientX - rect.left;
-      const anchorY = e.clientY - rect.top;
-      const factor = Math.exp(-e.deltaY * 0.0015);
-      hasFittedRef.current = true;
-      setViewport((prev) => zoomMeshViewportAtPoint(prev, prev.scale * factor, anchorX, anchorY));
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [graph.nodes.length, expanded]);
-
-  const zoomByFactor = (factor: number) => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const anchorX = rect.width / 2;
-    const anchorY = rect.height / 2;
-    hasFittedRef.current = true;
-    setViewport((prev) => zoomMeshViewportAtPoint(prev, prev.scale * factor, anchorX, anchorY));
-  };
-
-  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as Element | null;
-    if (target?.closest('button')) return;
-
-    dragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: viewportStateRef.current.x,
-      origY: viewportStateRef.current.y,
-      moved: false,
-    };
-    suppressNextClickRef.current = false;
-  };
-
-  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    if (!drag.moved) {
-      if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
-      drag.moved = true;
-      suppressNextClickRef.current = true;
-      hasFittedRef.current = true;
-      setIsDragging(true);
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore capture errors on synthetic or unsupported pointer sources.
-      }
-    }
-    setViewport((prev) => ({
-      ...prev,
-      x: drag.origX + dx,
-      y: drag.origY + dy,
-    }));
-  };
-
-  const finishDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    if (drag.moved) {
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore release errors if pointer capture was already cleared.
-      }
-    }
-    dragRef.current = null;
-    setIsDragging(false);
-    if (drag.moved) {
-      window.setTimeout(() => {
-        suppressNextClickRef.current = false;
-      }, 0);
-    }
-  };
-
   const activeId = hoveredId ?? selectedId;
 
   const activePathIds = useMemo(
@@ -229,6 +120,8 @@ export function MeshTopologySvg({
     if (!id) return null;
     return layout.positioned.find((p) => p.node.id === id) ?? null;
   }, [hoveredId, selectedId, layout.positioned]);
+
+  const isPinnedInspector = Boolean(selectedId && inspected?.node.id === selectedId);
 
   const inspectedParentName = useMemo(() => {
     if (!inspected || inspected.isMaster) return null;
@@ -251,7 +144,7 @@ export function MeshTopologySvg({
     Boolean((pos.isMaster && onOpenSystem) || (!pos.isMaster && pos.node.mac && onOpenDevice));
 
   const handleNodeClick = (pos: PositionedNode) => {
-    if (suppressNextClickRef.current) return;
+    if (consumeSuppressedClick()) return;
 
     const isCoarse =
       typeof window !== 'undefined' &&
@@ -275,14 +168,14 @@ export function MeshTopologySvg({
     layout.positioned.length + layout.hiddenGroups.reduce((a, g) => a + g.count, 0);
 
   const expandParent = (parentId: string) => {
-    if (suppressNextClickRef.current) return;
+    if (consumeSuppressedClick()) return;
     setExpandedParents((prev) => ({
       ...prev,
       [parentId]: true,
     }));
   };
 
-  if (graph.nodes.length === 0) {
+  if (!hasNodes) {
     return (
       <EmptyState
         icon={<Network className="h-5 w-5" />}
@@ -325,7 +218,8 @@ export function MeshTopologySvg({
             </span>
           ) : null}
           <span className="hidden tabular-nums xl:inline">
-            {totalReachableNodes} connected node{totalReachableNodes === 1 ? '' : 's'} · Drag to pan · Scroll to zoom
+            {totalReachableNodes} connected node{totalReachableNodes === 1 ? '' : 's'} · Drag to pan ·{' '}
+            {expanded ? 'Scroll to zoom' : 'Scroll with Shift/Ctrl to zoom'}
           </span>
         </div>
 
@@ -337,9 +231,9 @@ export function MeshTopologySvg({
           <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-900">
             <button
               type="button"
-              onClick={() => zoomByFactor(1 / ZOOM_STEP_FACTOR)}
+              onClick={() => zoomBy(1 / ZOOM_STEP_FACTOR)}
               disabled={!canZoomOut}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-600 transition hover:bg-white hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-600 transition hover:bg-white hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
               title="Zoom out"
               aria-label="Zoom out"
             >
@@ -353,9 +247,9 @@ export function MeshTopologySvg({
             </span>
             <button
               type="button"
-              onClick={() => zoomByFactor(ZOOM_STEP_FACTOR)}
+              onClick={() => zoomBy(ZOOM_STEP_FACTOR)}
               disabled={!canZoomIn}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-600 transition hover:bg-white hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-600 transition hover:bg-white hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
               title="Zoom in"
               aria-label="Zoom in"
             >
@@ -365,7 +259,7 @@ export function MeshTopologySvg({
           <button
             type="button"
             onClick={fitToContainer}
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
             title="Reset zoom and fit to view"
             aria-label="Fit topology to view"
           >
@@ -375,7 +269,7 @@ export function MeshTopologySvg({
           <button
             type="button"
             onClick={() => setExpanded((prev) => !prev)}
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
             title={expanded ? 'Close expanded view (Esc)' : 'Expand topology view'}
             aria-label={expanded ? 'Close expanded topology view' : 'Expand topology view'}
           >
@@ -394,19 +288,20 @@ export function MeshTopologySvg({
         </div>
       </div>
 
-      {/* Pannable & zoomable canvas viewport */}
+      {/* Pannable & zoomable canvas viewport with floating inspector overlay */}
       <div
         ref={viewportRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finishDrag}
-        onPointerCancel={finishDrag}
-        className={`relative overflow-hidden bg-slate-50/40 dark:bg-slate-950/30 ${
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
+        className={`relative touch-none overflow-hidden bg-slate-50/40 dark:bg-slate-950/30 ${
           expanded ? 'min-h-0 flex-1' : 'w-full'
         } ${isDragging ? 'cursor-grabbing select-none' : 'cursor-grab'}`}
         style={expanded ? undefined : { height: `${inlineHeight}px` }}
       >
         <div
+          ref={canvasContainerRef}
           style={{
             position: 'absolute',
             left: 0,
@@ -422,7 +317,7 @@ export function MeshTopologySvg({
             width={layout.width}
             height={layout.height}
             viewBox={`0 0 ${layout.width} ${layout.height}`}
-            className="block"
+            className={`block ${isDragging ? 'pointer-events-none' : ''}`}
             role="img"
             aria-label="Network mesh topology diagram"
           >
@@ -512,7 +407,7 @@ export function MeshTopologySvg({
                       handleNodeClick(pos);
                     }
                   }}
-                  className="cursor-pointer transition-opacity duration-150 focus-visible:outline-2 focus-visible:outline-cyan-500"
+                  className="transition-opacity duration-150 focus-visible:outline-2 focus-visible:outline-cyan-500"
                   opacity={dimmed ? 0.35 : 1}
                 >
                   <rect
@@ -562,7 +457,7 @@ export function MeshTopologySvg({
                     expandParent(group.parentId);
                   }
                 }}
-                className="cursor-pointer focus-visible:outline-2 focus-visible:outline-cyan-500"
+                className="focus-visible:outline-2 focus-visible:outline-cyan-500"
               >
                 <rect
                   x={-50}
@@ -585,6 +480,82 @@ export function MeshTopologySvg({
             ))}
           </svg>
         </div>
+
+        {/* Floating mesh-focused inspector overlay (no layout shift / no hover oscillation) */}
+        {inspected ? (
+          <div
+            data-mesh-inspector="true"
+            className={`absolute right-4 bottom-3 left-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-cyan-500/30 bg-slate-50/95 px-4 py-2.5 text-xs shadow-sm backdrop-blur-xs dark:bg-slate-800/95 ${
+              isPinnedInspector ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="flex h-7 w-7 items-center justify-center rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-400">
+                {inspected.isMaster ? (
+                  <Router className="h-4 w-4" />
+                ) : inspected.hasChildren ? (
+                  <Radio className="h-4 w-4" />
+                ) : (
+                  <Laptop className="h-4 w-4" />
+                )}
+              </span>
+              <div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  {inspected.node.name || 'Unnamed device'}
+                  {inspectedParentName ? (
+                    <span className="ml-2 font-normal text-slate-500 dark:text-slate-400">
+                      via {inspectedParentName}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-500 tabular-nums dark:text-slate-400">
+                  {inspected.linkFromParent ? (
+                    <>
+                      <span>
+                        Link: {isWifiLink(inspected.linkFromParent) ? 'Wi-Fi' : 'LAN'}
+                        {inspected.linkFromParent.band ? ` (${inspected.linkFromParent.band})` : ''}
+                      </span>
+                      {inspected.linkFromParent.rx_mbps > 0 || inspected.linkFromParent.tx_mbps > 0 ? (
+                        <span>
+                          RX/TX: {inspected.linkFromParent.rx_mbps}/{inspected.linkFromParent.tx_mbps}{' '}
+                          Mbit/s
+                        </span>
+                      ) : null}
+                      {typeof inspected.linkFromParent.signal_percent === 'number' &&
+                      inspected.linkFromParent.signal_percent > 0 ? (
+                        <span>Signal: {inspected.linkFromParent.signal_percent}%</span>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span>Mesh root</span>
+                  )}
+                </div>
+              </div>
+            </div>
+            {isPinnedInspector ? (
+              <div className="flex items-center gap-2">
+                {canOpenNode(inspected) ? (
+                  <button
+                    type="button"
+                    onClick={() => openNodeDetails(inspected)}
+                    className="inline-flex items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+                  >
+                    {inspected.isMaster ? 'System overview' : 'Open details'}
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(null)}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                  aria-label="Clear selection"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {/* Collapse expanded groups control */}
@@ -593,84 +564,18 @@ export function MeshTopologySvg({
           <button
             type="button"
             onClick={() => setExpandedParents({})}
-            className="cursor-pointer text-xs font-medium text-cyan-600 hover:underline dark:text-cyan-400"
+            className="text-xs font-medium text-cyan-600 hover:underline dark:text-cyan-400"
           >
             Collapse large client groups
           </button>
         </div>
       ) : null}
-
-      {/* Compact mesh-focused hover inspector (no role label) */}
-      {inspected ? (
-        <div className="mx-5 my-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-cyan-500/30 bg-slate-50 px-4 py-2.5 text-xs dark:bg-slate-800/80">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="flex h-7 w-7 items-center justify-center rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-400">
-              {inspected.isMaster ? (
-                <Router className="h-4 w-4" />
-              ) : inspected.hasChildren ? (
-                <Radio className="h-4 w-4" />
-              ) : (
-                <Laptop className="h-4 w-4" />
-              )}
-            </span>
-            <div>
-              <div className="font-semibold text-slate-900 dark:text-slate-100">
-                {inspected.node.name || 'Unnamed device'}
-                {inspectedParentName ? (
-                  <span className="ml-2 font-normal text-slate-500 dark:text-slate-400">
-                    via {inspectedParentName}
-                  </span>
-                ) : null}
-              </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-500 tabular-nums dark:text-slate-400">
-                {inspected.linkFromParent ? (
-                  <>
-                    <span>
-                      Link: {isWifiLink(inspected.linkFromParent) ? 'Wi-Fi' : 'LAN'}
-                      {inspected.linkFromParent.band ? ` (${inspected.linkFromParent.band})` : ''}
-                    </span>
-                    {inspected.linkFromParent.rx_mbps > 0 || inspected.linkFromParent.tx_mbps > 0 ? (
-                      <span>
-                        RX/TX: {inspected.linkFromParent.rx_mbps}/{inspected.linkFromParent.tx_mbps} Mbit/s
-                      </span>
-                    ) : null}
-                    {typeof inspected.linkFromParent.signal_percent === 'number' &&
-                    inspected.linkFromParent.signal_percent > 0 ? (
-                      <span>Signal: {inspected.linkFromParent.signal_percent}%</span>
-                    ) : null}
-                  </>
-                ) : (
-                  <span>Mesh root</span>
-                )}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {canOpenNode(inspected) ? (
-              <button
-                type="button"
-                onClick={() => openNodeDetails(inspected)}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
-              >
-                {inspected.isMaster ? 'System overview' : 'Open details'}
-                <ArrowRight className="h-3 w-3" />
-              </button>
-            ) : null}
-            {selectedId ? (
-              <button
-                type="button"
-                onClick={() => setSelectedId(null)}
-                className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
-                aria-label="Clear selection"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
     </div>
   );
+
+  if (expanded && typeof document !== 'undefined') {
+    return createPortal(content, document.body);
+  }
 
   return content;
 }

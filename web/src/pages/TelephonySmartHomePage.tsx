@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Home,
   Phone,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { StreamRevisions } from '../api/useEventStream';
+import { useSseReload } from '../hooks/useSseReload';
 import type { SmartHomeResponse, TelephonyResponse } from '../types/api';
 import { formatTimestamp } from '../utils/format';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
@@ -102,25 +103,7 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
   }, []);
 
   const revSum = revisions.device;
-  const prevRevRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
-    prevRevRef.current = revSum;
-
-    const controller = new AbortController();
-    if (!isSseReload) {
-      void load(controller.signal, false);
-      return () => controller.abort();
-    }
-    const timer = window.setTimeout(() => {
-      void load(controller.signal, true);
-    }, 150);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revSum]);
+  useSseReload(load, revSum);
 
   const filteredCalls = useMemo(() => {
     const list = telephony?.calls ?? [];
@@ -340,6 +323,7 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
               subtitle={`${telephony.calls.length} recorded calls`}
               searchPlaceholder="Search calls, caller, number…"
               rows={filteredCalls}
+              totalCount={telephony.calls.length}
               columns={callColumns}
               rowKey={(call, idx) => `${call.id}-${call.ts}-${idx}`}
               defaultSort={{ key: 'ts', dir: 'desc' }}
@@ -359,6 +343,7 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                       <button
                         key={id}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => setCallFilter(id)}
                         className={`cursor-pointer rounded-full border px-2.5 py-1 text-xs font-medium transition ${
                           active

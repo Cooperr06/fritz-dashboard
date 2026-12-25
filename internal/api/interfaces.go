@@ -17,7 +17,6 @@ type APIStore interface {
 	GetVolume24h(ctx context.Context, now int64) (int64, int64, error)
 	GetLatestDSL(ctx context.Context) (*store.DSLSample, error)
 	GetLatestResource(ctx context.Context) (*store.BoxResourceSample, error)
-	QueryDeviceLogs(ctx context.Context, category, query string, limit, offset int) ([]store.DeviceLogRow, int, error)
 	QueryDeviceLogsSorted(ctx context.Context, category, query, sortBy, sortDir string, limit, offset int) ([]store.DeviceLogRow, int, error)
 	GetRecentWANEvents(ctx context.Context, limit int) ([]store.WANEvent, error)
 	QueryTrafficSeries(ctx context.Context, fromTS, toTS int64) ([]store.TrafficPoint, string, error)

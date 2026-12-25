@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowDown,
@@ -27,6 +27,7 @@ import {
   trafficAxisUnit,
 } from '../utils/format';
 import type { ThemeMode } from '../utils/theme';
+import { useSseReload } from '../hooks/useSseReload';
 import { chartThemeTokens, EChart } from '../components/EChart';
 import {
   Card,
@@ -54,6 +55,11 @@ function internetTone(status: string): 'emerald' | 'amber' | 'rose' | 'slate' {
   if (s.includes('connecting') || s.includes('pending') || s.includes('init')) return 'amber';
   if (s.includes('dis') || s.includes('offline') || s.includes('down')) return 'rose';
   return 'slate';
+}
+
+function roundOneDecimal(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded === 0 ? 0 : rounded) : rounded.toFixed(1);
 }
 
 export function OverviewPage({
@@ -97,28 +103,14 @@ export function OverviewPage({
     revisions.wlan +
     revisions.device +
     revisions.logs;
-  const prevRevRef = useRef<number | null>(null);
+  useSseReload(load, revSum);
 
-  useEffect(() => {
-    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
-    prevRevRef.current = revSum;
-
-    const controller = new AbortController();
-    if (!isSseReload) {
-      void load(controller.signal, false);
-      return () => controller.abort();
-    }
-    const timer = window.setTimeout(() => {
-      void load(controller.signal, true);
-    }, 150);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revSum]);
-
-  const effectiveDownBps = latestTraffic?.down_bps ?? data?.traffic.down_bps ?? 0;
-  const effectiveUpBps = latestTraffic?.up_bps ?? data?.traffic.up_bps ?? 0;
+  const useLiveTraffic = latestTraffic !== null && latestTraffic.ts >= (data?.traffic.ts ?? 0);
+  const effectiveDownBps = useLiveTraffic ? latestTraffic.down_bps : (data?.traffic.down_bps ?? 0);
+  const effectiveUpBps = useLiveTraffic ? latestTraffic.up_bps : (data?.traffic.up_bps ?? 0);
+  const effectiveMcBps = useLiveTraffic
+    ? (latestTraffic.mc_bps ?? data?.traffic.mc_bps ?? 0)
+    : (data?.traffic.mc_bps ?? 0);
 
   const livePoints = useMemo<TrafficEventPayload[]>(() => {
     const byTS = new Map<number, TrafficEventPayload>();
@@ -513,19 +505,19 @@ export function OverviewPage({
                 <div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">CPU</div>
                   <div className="text-lg font-semibold text-cyan-600 dark:text-cyan-400">
-                    {data.system.cpu_percent !== null ? `${data.system.cpu_percent}%` : '—'}
+                    {data.system.cpu_percent !== null ? `${roundOneDecimal(data.system.cpu_percent)}%` : '—'}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">RAM</div>
                   <div className="text-lg font-semibold text-emerald-600 dark:text-emerald-400">
-                    {data.system.ram_percent !== null ? `${data.system.ram_percent}%` : '—'}
+                    {data.system.ram_percent !== null ? `${roundOneDecimal(data.system.ram_percent)}%` : '—'}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">Temp</div>
                   <div className="text-lg font-semibold text-amber-600 dark:text-amber-400">
-                    {data.system.temp_c !== null ? `${data.system.temp_c}°C` : '—'}
+                    {data.system.temp_c !== null ? `${roundOneDecimal(data.system.temp_c)}°C` : '—'}
                   </div>
                 </div>
               </div>
@@ -551,7 +543,7 @@ export function OverviewPage({
                 {formatBps(effectiveDownBps)} / {formatBps(effectiveUpBps)}
               </div>
               <div className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-                Multicast: <span className="tabular-nums">{formatBps(latestTraffic?.mc_bps ?? data.traffic.mc_bps)}</span>
+                Multicast: <span className="tabular-nums">{formatBps(effectiveMcBps)}</span>
               </div>
             </button>
           </Card>
@@ -568,6 +560,7 @@ export function OverviewPage({
             <div className="flex items-center gap-3">
               <button
                 type="button"
+                aria-pressed={showQos}
                 onClick={() => setShowQos((prev) => !prev)}
                 className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                   showQos
@@ -602,7 +595,7 @@ export function OverviewPage({
               description="Samples stream automatically as the fast collector polls the FRITZ!Box."
             />
           ) : (
-            <EChart option={chartOption} height={280} />
+            <EChart option={chartOption} height={280} resetKey={theme} />
           )}
         </div>
       </Card>

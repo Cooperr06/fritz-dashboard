@@ -201,7 +201,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	recentLogs, _, err := s.store.QueryDeviceLogs(ctx, "all", "", 8, 0)
+	recentLogs, _, err := s.store.QueryDeviceLogsSorted(ctx, "all", "", "ts", "desc", 8, 0)
 	if err != nil {
 		s.log.Warn("failed to query recent device logs", "err", err)
 	}

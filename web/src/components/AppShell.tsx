@@ -199,7 +199,7 @@ export function AppShell({
       {drawerOpen ? (
         <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
           <div
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+            className="fixed inset-0 cursor-pointer bg-slate-950/60 backdrop-blur-xs"
             onClick={() => setDrawerOpen(false)}
           />
           <aside className="fixed inset-y-0 left-0 w-[260px] max-w-[85vw] border-r border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">

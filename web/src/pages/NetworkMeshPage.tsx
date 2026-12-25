@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Cable,
@@ -9,8 +9,10 @@ import {
 import type { EChartsCoreOption } from 'echarts/core';
 import { api } from '../api/client';
 import type { StreamRevisions } from '../api/useEventStream';
+import { useSseReload } from '../hooks/useSseReload';
 import type { NetworkHost, NetworkResponse, TimeRange } from '../types/api';
 import { bucketLabelForRange, bucketTimeSeries } from '../utils/chartBuckets';
+import { buildStackedBarTooltipFormatter } from '../utils/chartTooltip';
 import {
   formatBytes,
   formatNumber,
@@ -18,6 +20,15 @@ import {
   formatShortTime,
   formatTimestamp,
 } from '../utils/format';
+import {
+  classifyHost,
+  getHostSignalDbm,
+  getHostSignalPercent,
+  getHostSignalSortScore,
+  isGuestHost,
+  isVpnHost,
+  isWifiHost,
+} from '../utils/hosts';
 import { ipv4ToNumber } from '../utils/table';
 import { getTransitionMeta } from '../utils/transitions';
 import type { ThemeMode } from '../utils/theme';
@@ -45,60 +56,6 @@ interface NetworkMeshPageProps {
 type HostFilter = 'all' | 'active' | 'lan' | 'wifi' | 'guest' | 'vpn';
 type LanPort = NetworkResponse['lan']['ports'][number];
 type TransitionRow = NetworkResponse['transitions'][number];
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function isWifiInterface(host: NetworkHost): boolean {
-  const s = `${host.interface} ${host.band}`.toLowerCase();
-  return (
-    s.includes('wi-fi') ||
-    s.includes('wifi') ||
-    s.includes('wlan') ||
-    s.includes('802.11') ||
-    s.includes('2.4') ||
-    s.includes('5g') ||
-    s.includes('6g')
-  );
-}
-
-function getHostSignalDbm(host: NetworkHost): number | null {
-  if (host.signal_dbm === null || host.signal_dbm === 0) return null;
-  if (host.signal_percent === 0 && host.signal_dbm <= -100) return null;
-  return host.signal_dbm;
-}
-
-function getHostSignalPercent(host: NetworkHost): number | null {
-  return typeof host.signal_percent === 'number' && host.signal_percent > 0
-    ? host.signal_percent
-    : null;
-}
-
-function signalSortScore(host: NetworkHost): number | null {
-  const dbm = getHostSignalDbm(host);
-  if (dbm !== null) return dbm;
-  const pct = getHostSignalPercent(host);
-  if (pct !== null) return pct - 100;
-  return null;
-}
-
-function isLanInterface(host: NetworkHost): boolean {
-  const s = host.interface.toLowerCase();
-  return s.includes('lan') || s.includes('eth');
-}
-
-function isGuestHost(host: NetworkHost): boolean {
-  return Boolean(host.guest) || `${host.interface} ${host.band}`.toLowerCase().includes('guest');
-}
-
-function isVpnHost(host: NetworkHost): boolean {
-  return Boolean(host.vpn) || host.interface.toLowerCase().includes('vpn');
-}
 
 function average(values: number[]): number {
   if (values.length === 0) return 0;
@@ -134,25 +91,7 @@ export function NetworkMeshPage({
   );
 
   const revSum = revisions.clients + revisions.wlan;
-  const prevRevRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
-    prevRevRef.current = revSum;
-
-    const controller = new AbortController();
-    if (!isSseReload) {
-      void load(controller.signal, false);
-      return () => controller.abort();
-    }
-    const timer = window.setTimeout(() => {
-      void load(controller.signal, true);
-    }, 150);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, revSum]);
+  useSseReload(load, revSum);
 
   const bucketedPresence = useMemo(() => {
     const series = data?.presence_series ?? [];
@@ -160,18 +99,73 @@ export function NetworkMeshPage({
       series,
       range,
       (p) => p.ts,
-      (bucketTs, group) => ({
-        ts: bucketTs,
-        lan: Math.round(average(group.map((g) => g.lan))),
-        wifi: Math.round(average(group.map((g) => g.wifi))),
-        guest: Math.round(average(group.map((g) => g.guest))),
-        vpn: Math.round(average(group.map((g) => g.vpn))),
-      }),
+      (bucketTs, group) => {
+        const lan = Math.round(average(group.map((g) => g.lan)));
+        const wifi = Math.round(average(group.map((g) => g.wifi)));
+        const guest = Math.round(average(group.map((g) => g.guest)));
+        const vpn = Math.round(average(group.map((g) => g.vpn)));
+        const avgTotal = average(group.map((g) => g.total));
+        const other = Math.max(0, Math.round(avgTotal) - (lan + wifi + guest + vpn));
+        return {
+          ts: bucketTs,
+          lan,
+          wifi,
+          guest,
+          vpn,
+          other,
+        };
+      },
     );
   }, [data?.presence_series, range]);
 
   const presenceOption = useMemo<EChartsCoreOption>(() => {
     const tokens = chartThemeTokens(theme);
+    const showOther = bucketedPresence.some((p) => p.other > 0);
+    const series: Array<Record<string, unknown>> = [
+      {
+        name: 'LAN',
+        type: 'bar',
+        stack: 'clients',
+        barMaxWidth: 28,
+        itemStyle: { color: tokens.cyan },
+        data: bucketedPresence.map((p) => p.lan),
+      },
+      {
+        name: 'Wi-Fi',
+        type: 'bar',
+        stack: 'clients',
+        barMaxWidth: 28,
+        itemStyle: { color: tokens.emerald },
+        data: bucketedPresence.map((p) => p.wifi),
+      },
+      {
+        name: 'Guest',
+        type: 'bar',
+        stack: 'clients',
+        barMaxWidth: 28,
+        itemStyle: { color: tokens.amber },
+        data: bucketedPresence.map((p) => p.guest),
+      },
+      {
+        name: 'VPN',
+        type: 'bar',
+        stack: 'clients',
+        barMaxWidth: 28,
+        itemStyle: { color: tokens.violet },
+        data: bucketedPresence.map((p) => p.vpn),
+      },
+    ];
+    if (showOther) {
+      series.push({
+        name: 'Other',
+        type: 'bar',
+        stack: 'clients',
+        barMaxWidth: 28,
+        itemStyle: { color: tokens.slate },
+        data: bucketedPresence.map((p) => p.other),
+      });
+    }
+
     return {
       grid: { top: 38, right: 20, bottom: 48, left: 48 },
       dataZoom: timeSeriesDataZoom(tokens),
@@ -181,40 +175,7 @@ export function NetworkMeshPage({
         backgroundColor: tokens.tooltipBg,
         borderColor: tokens.tooltipBorder,
         textStyle: { color: tokens.tooltipText, fontSize: 12 },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params)
-            ? (params as Array<{
-                axisValueLabel?: string;
-                seriesName?: string;
-                value?: number;
-                color?: string;
-              }>)
-            : [];
-          if (items.length === 0) return '';
-          const header = escapeHtml(String(items[0]?.axisValueLabel ?? ''));
-          let total = 0;
-          const rows = items.map((it) => {
-            const val = typeof it.value === 'number' && Number.isFinite(it.value) ? it.value : 0;
-            total += val;
-            const color = escapeHtml(String(it.color ?? tokens.muted));
-            const name = escapeHtml(String(it.seriesName ?? ''));
-            return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:2px;">
-              <span style="display:inline-flex;align-items:center;gap:6px;">
-                <span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${color};"></span>
-                <span>${name}</span>
-              </span>
-              <span style="font-variant-numeric:tabular-nums;">${val}</span>
-            </div>`;
-          });
-          return `<div style="font-size:12px;">
-            <div style="font-weight:600;margin-bottom:4px;">${header}</div>
-            ${rows.join('')}
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:6px;padding-top:4px;border-top:1px solid ${tokens.tooltipBorder};font-weight:700;">
-              <span>Total</span>
-              <span style="font-variant-numeric:tabular-nums;">${total}</span>
-            </div>
-          </div>`;
-        },
+        formatter: buildStackedBarTooltipFormatter('Total'),
       },
       legend: { top: 0, textStyle: { color: tokens.muted, fontSize: 11 } },
       xAxis: {
@@ -230,40 +191,7 @@ export function NetworkMeshPage({
         axisLabel: { color: tokens.muted, fontSize: 11 },
         splitLine: { lineStyle: { color: tokens.splitLine } },
       },
-      series: [
-        {
-          name: 'LAN',
-          type: 'bar',
-          stack: 'clients',
-          barMaxWidth: 28,
-          itemStyle: { color: tokens.cyan },
-          data: bucketedPresence.map((p) => p.lan),
-        },
-        {
-          name: 'Wi-Fi',
-          type: 'bar',
-          stack: 'clients',
-          barMaxWidth: 28,
-          itemStyle: { color: tokens.emerald },
-          data: bucketedPresence.map((p) => p.wifi),
-        },
-        {
-          name: 'Guest',
-          type: 'bar',
-          stack: 'clients',
-          barMaxWidth: 28,
-          itemStyle: { color: tokens.amber },
-          data: bucketedPresence.map((p) => p.guest),
-        },
-        {
-          name: 'VPN',
-          type: 'bar',
-          stack: 'clients',
-          barMaxWidth: 28,
-          itemStyle: { color: tokens.violet },
-          data: bucketedPresence.map((p) => p.vpn),
-        },
-      ],
+      series,
     };
   }, [bucketedPresence, range, theme]);
 
@@ -326,12 +254,9 @@ export function NetworkMeshPage({
   const filteredHosts = useMemo(() => {
     const hosts = data?.hosts ?? [];
     return hosts.filter((h) => {
-      if (filter === 'active' && !h.active) return false;
-      if (filter === 'lan' && !isLanInterface(h)) return false;
-      if (filter === 'wifi' && !isWifiInterface(h)) return false;
-      if (filter === 'guest' && !isGuestHost(h)) return false;
-      if (filter === 'vpn' && !isVpnHost(h)) return false;
-      return true;
+      if (filter === 'all') return true;
+      if (filter === 'active') return h.active;
+      return classifyHost(h) === filter;
     });
   }, [data?.hosts, filter]);
 
@@ -386,7 +311,7 @@ export function NetworkMeshPage({
             .join(' '),
         render: (host) => (
           <div className="flex flex-wrap items-center gap-1">
-            <StatusPill tone={isWifiInterface(host) ? 'emerald' : 'cyan'}>
+            <StatusPill tone={isWifiHost(host) ? 'emerald' : 'cyan'}>
               {host.interface || '—'}
             </StatusPill>
             {host.band ? (
@@ -408,7 +333,7 @@ export function NetworkMeshPage({
       {
         key: 'signal',
         label: 'Signal',
-        sortValue: (host) => signalSortScore(host),
+        sortValue: (host) => getHostSignalSortScore(host),
         searchValue: (host) => {
           const dbm = getHostSignalDbm(host);
           if (dbm !== null) return `${dbm} dBm`;
@@ -595,7 +520,7 @@ export function NetworkMeshPage({
           {bucketedPresence.length === 0 ? (
             <EmptyState compact title="No presence history recorded in selected range" />
           ) : (
-            <EChart option={presenceOption} height={255} />
+            <EChart option={presenceOption} height={255} resetKey={`${theme}:${range}`} />
           )}
         </div>
       </Card>
@@ -716,8 +641,9 @@ export function NetworkMeshPage({
         subtitle={`${data.hosts.length} known hosts`}
         searchPlaceholder="Search host, IP, MAC, status…"
         rows={filteredHosts}
+        totalCount={data.hosts.length}
         columns={hostColumns}
-        rowKey={(host) => `${host.mac}-${host.ip}`}
+        rowKey={(host, idx) => host.mac || host.ip || `${host.name}-${idx}`}
         defaultSort={{ key: 'active', dir: 'desc' }}
         onRowClick={(host) => {
           if (host.mac) onOpenDevice(host.mac);
@@ -741,6 +667,7 @@ export function NetworkMeshPage({
                 <button
                   key={chip.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setFilter(chip.id)}
                   className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition ${
                     active

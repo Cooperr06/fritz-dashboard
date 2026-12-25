@@ -12,11 +12,14 @@ import {
   ScrollText,
   Search,
   Server,
+  X,
 } from 'lucide-react';
 import type { EChartsCoreOption } from 'echarts/core';
 import { api } from '../api/client';
 import type { StreamRevisions } from '../api/useEventStream';
+import { useSseReload } from '../hooks/useSseReload';
 import type { LogCategory, LogsResponse, SystemResponse, TimeRange } from '../types/api';
+import { buildUnitTooltipFormatter, roundOneDecimal } from '../utils/chartTooltip';
 import {
   formatBytes,
   formatDuration,
@@ -142,46 +145,10 @@ export function SystemLogsPage({
   );
 
   const sysRevSum = revisions.resources + revisions.device;
-  const prevSysRevRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const isSseReload = prevSysRevRef.current !== null && prevSysRevRef.current !== sysRevSum;
-    prevSysRevRef.current = sysRevSum;
-
-    const controller = new AbortController();
-    if (!isSseReload) {
-      void loadSystem(controller.signal, false);
-      return () => controller.abort();
-    }
-    const timer = window.setTimeout(() => {
-      void loadSystem(controller.signal, true);
-    }, 150);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [loadSystem, sysRevSum]);
+  useSseReload(loadSystem, sysRevSum);
 
   const logsRevSum = revisions.logs;
-  const prevLogsRevRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const isSseReload = prevLogsRevRef.current !== null && prevLogsRevRef.current !== logsRevSum;
-    prevLogsRevRef.current = logsRevSum;
-
-    const controller = new AbortController();
-    if (!isSseReload) {
-      void loadLogs(controller.signal, false);
-      return () => controller.abort();
-    }
-    const timer = window.setTimeout(() => {
-      void loadLogs(controller.signal, true);
-    }, 150);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [loadLogs, logsRevSum]);
+  useSseReload(loadLogs, logsRevSum);
 
   useEffect(() => {
     if (!logs) return;
@@ -213,6 +180,10 @@ export function SystemLogsPage({
         backgroundColor: tokens.tooltipBg,
         borderColor: tokens.tooltipBorder,
         textStyle: { color: tokens.tooltipText, fontSize: 12 },
+        formatter: buildUnitTooltipFormatter(
+          { 'CPU %': '%', 'RAM %': '%', 'Temp °C': '°C' },
+          1,
+        ),
       },
       legend: { top: 0, textStyle: { color: tokens.muted, fontSize: 11 } },
       xAxis: {
@@ -249,7 +220,7 @@ export function SystemLogsPage({
           lineStyle: { color: tokens.cyan, width: 2 },
           itemStyle: { color: tokens.cyan },
           areaStyle: { color: tokens.cyanSoft },
-          data: series.map((p) => p.cpu_percent),
+          data: series.map((p) => roundOneDecimal(p.cpu_percent)),
         },
         {
           name: 'RAM %',
@@ -258,7 +229,7 @@ export function SystemLogsPage({
           showSymbol: false,
           lineStyle: { color: tokens.emerald, width: 2 },
           itemStyle: { color: tokens.emerald },
-          data: series.map((p) => p.ram_percent),
+          data: series.map((p) => roundOneDecimal(p.ram_percent)),
         },
         {
           name: 'Temp °C',
@@ -267,7 +238,7 @@ export function SystemLogsPage({
           showSymbol: false,
           lineStyle: { color: tokens.amber, width: 1.8, type: 'dashed' },
           itemStyle: { color: tokens.amber },
-          data: series.map((p) => p.temp_c),
+          data: series.map((p) => roundOneDecimal(p.temp_c)),
         },
       ],
     };
@@ -575,7 +546,7 @@ export function SystemLogsPage({
               ) : sys.resources.series.length === 0 ? (
                 <EmptyState compact title="No resource samples collected in selected range" />
               ) : (
-                <EChart option={resourceOption} height={275} />
+                <EChart option={resourceOption} height={275} resetKey={`${theme}:${range}`} />
               )}
             </div>
           </Card>
@@ -591,15 +562,32 @@ export function SystemLogsPage({
             icon={<ScrollText className="h-4 w-4" />}
             action={
               <div className="relative">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                  aria-hidden="true"
+                />
                 <input
-                  type="search"
+                  type="text"
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Search messages & categories…"
-                  aria-label="Search messages & categories…"
-                  className="w-56 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none sm:w-64 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  placeholder="Search time, category, or message…"
+                  aria-label="Search time, category, or message…"
+                  className="h-8 w-56 rounded-lg border border-slate-200 bg-slate-50 pr-7 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-cyan-500 focus:bg-white focus:outline-none sm:w-64 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-cyan-400 dark:focus:bg-slate-900"
                 />
+                {searchInput.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchInput('');
+                      setDebouncedQuery('');
+                      setOffset(0);
+                    }}
+                    className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer rounded p-0.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                    aria-label="Clear search"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                ) : null}
               </div>
             }
           />
@@ -612,6 +600,7 @@ export function SystemLogsPage({
                 <button
                   key={tab.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     setCategory(tab.id);
                     setOffset(0);

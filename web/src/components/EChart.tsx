@@ -143,6 +143,8 @@ interface EChartProps {
   option: EChartsCoreOption;
   className?: string;
   height?: number | string;
+  /** Changing this key resets `dataZoom` state cleanly without replaying animations. */
+  resetKey?: string | number;
 }
 
 function optionSignature(opt: EChartsCoreOption): string {
@@ -158,11 +160,12 @@ function optionSignature(opt: EChartsCoreOption): string {
   return `${series.length}|${seriesSig}|${tooltipBg}`;
 }
 
-export function EChart({ option, className = '', height = 260 }: EChartProps) {
+export function EChart({ option, className = '', height = 260, resetKey }: EChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<EChartsType | null>(null);
   const hasRenderedRef = useRef(false);
   const prevSignatureRef = useRef('');
+  const prevResetKeyRef = useRef<string | number | undefined>(undefined);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -172,6 +175,7 @@ export function EChart({ option, className = '', height = 260 }: EChartProps) {
     instanceRef.current = chart;
     hasRenderedRef.current = false;
     prevSignatureRef.current = '';
+    prevResetKeyRef.current = undefined;
 
     let rafId: number | null = null;
     const resizeObserver = new ResizeObserver(() => {
@@ -193,6 +197,7 @@ export function EChart({ option, className = '', height = 260 }: EChartProps) {
       instanceRef.current = null;
       hasRenderedRef.current = false;
       prevSignatureRef.current = '';
+      prevResetKeyRef.current = undefined;
     };
   }, []);
 
@@ -201,12 +206,16 @@ export function EChart({ option, className = '', height = 260 }: EChartProps) {
     if (!chart || chart.isDisposed()) return;
     try {
       const sig = optionSignature(option);
-      const shouldReset = !hasRenderedRef.current || prevSignatureRef.current !== sig;
+      const shouldReset =
+        !hasRenderedRef.current ||
+        prevSignatureRef.current !== sig ||
+        prevResetKeyRef.current !== resetKey;
       if (shouldReset) {
         const nextOption = hasRenderedRef.current ? withoutAnimation(option) : option;
         chart.setOption(nextOption, { notMerge: true, lazyUpdate: true });
         hasRenderedRef.current = true;
         prevSignatureRef.current = sig;
+        prevResetKeyRef.current = resetKey;
       } else {
         const base = withoutAnimation(option);
         const rawOpt = base as Record<string, unknown>;
@@ -216,10 +225,12 @@ export function EChart({ option, className = '', height = 260 }: EChartProps) {
             : base;
         chart.setOption(nextOption, { notMerge: false, lazyUpdate: true });
       }
-    } catch {
-      // Guard against transient malformed series updates without crashing the view.
+    } catch (err) {
+      if (import.meta.env.DEV) {
+        console.warn('EChart setOption error:', err);
+      }
     }
-  }, [option]);
+  }, [option, resetKey]);
 
   return (
     <div

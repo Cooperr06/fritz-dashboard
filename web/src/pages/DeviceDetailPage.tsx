@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -30,7 +30,9 @@ import {
   normalizeBandLabel,
 } from '../utils/format';
 import { ipv4ToNumber } from '../utils/table';
+import { isMasterRole } from '../utils/meshLayout';
 import { getTransitionMeta } from '../utils/transitions';
+import { useSseReload } from '../hooks/useSseReload';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { SignalBars } from '../components/SignalBars';
 import {
@@ -102,36 +104,8 @@ export function DeviceDetailPage({
     [mac],
   );
 
-  // Clear previous device state only when the selected MAC changes, not on SSE refreshes.
-  useEffect(() => {
-    setData(null);
-    setError(null);
-    setLoading(true);
-  }, [mac]);
-
   const revSum = revisions.clients + revisions.wlan;
-  const prevMacRef = useRef<string>(mac);
-  const prevRevRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const macChanged = prevMacRef.current !== mac;
-    prevMacRef.current = mac;
-    const isSseReload = !macChanged && prevRevRef.current !== null && prevRevRef.current !== revSum;
-    prevRevRef.current = revSum;
-
-    const controller = new AbortController();
-    if (!isSseReload) {
-      void load(controller.signal, false);
-      return () => controller.abort();
-    }
-    const timer = window.setTimeout(() => {
-      void load(controller.signal, true);
-    }, 150);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [load, mac, revSum]);
+  useSseReload(load, revSum);
 
   const ipHistoryColumns = useMemo<
     DataTableColumn<DeviceIPHistoryEntry, 'ip' | 'current' | 'first_seen' | 'last_seen'>[]
@@ -455,7 +429,12 @@ export function DeviceDetailPage({
   const positiveRxRates = meshPath.map((h) => h.rx_mbps).filter((r) => r > 0);
   const positiveTxRates = meshPath.map((h) => h.tx_mbps).filter((r) => r > 0);
   const minPathRx = positiveRxRates.length > 0 ? Math.min(...positiveRxRates) : 0;
+  const maxPathRx = positiveRxRates.length > 0 ? Math.max(...positiveRxRates) : 0;
   const minPathTx = positiveTxRates.length > 0 ? Math.min(...positiveTxRates) : 0;
+  const maxPathTx = positiveTxRates.length > 0 ? Math.max(...positiveTxRates) : 0;
+
+  const hasRxBottleneck = positiveRxRates.length >= 2 && minPathRx < maxPathRx;
+  const hasTxBottleneck = positiveTxRates.length >= 2 && minPathTx < maxPathTx;
 
   const effectiveRx =
     data.mesh.effective_rx_mbps && data.mesh.effective_rx_mbps > 0
@@ -466,23 +445,17 @@ export function DeviceDetailPage({
       ? data.mesh.effective_tx_mbps
       : minPathTx;
 
-  const limitingHops = isMultiHop
-    ? meshPath.filter(
-        (h) =>
-          (effectiveRx > 0 && h.rx_mbps > 0 && h.rx_mbps <= effectiveRx) ||
-          (effectiveTx > 0 && h.tx_mbps > 0 && h.tx_mbps <= effectiveTx),
-      )
-    : [];
-
   const isLimitingHop = (hop: DeviceMeshPathHop): boolean =>
     isMultiHop &&
-    ((effectiveRx > 0 && hop.rx_mbps > 0 && hop.rx_mbps <= effectiveRx) ||
-      (effectiveTx > 0 && hop.tx_mbps > 0 && hop.tx_mbps <= effectiveTx));
+    ((hasRxBottleneck && hop.rx_mbps > 0 && hop.rx_mbps <= minPathRx) ||
+      (hasTxBottleneck && hop.tx_mbps > 0 && hop.tx_mbps <= minPathTx));
+
+  const limitingHops = isMultiHop ? meshPath.filter(isLimitingHop) : [];
 
   const renderPeerNode = (peer: DeviceMeshPeer, isCurrent: boolean) => {
-    const isMaster = peer.role === 'master' || !peer.mac;
-    const label = peer.name || (isMaster ? 'Mesh Master' : peer.mac);
-    const Icon = isCurrent ? Laptop : isMaster ? Router : Radio;
+    const isMaster = isMasterRole(peer.role ?? '');
+    const label = peer.name || (isMaster ? 'Mesh Master' : peer.mac || 'Mesh Node');
+    const Icon = isCurrent ? Laptop : isMaster ? Router : peer.mac ? Radio : Network;
 
     if (isCurrent) {
       return (
@@ -492,6 +465,22 @@ export function DeviceDetailPage({
             <div className="font-semibold text-cyan-800 dark:text-cyan-200">{label}</div>
             {peer.ip ? (
               <div className="font-mono text-[10px] text-cyan-700/80 tabular-nums dark:text-cyan-300/80">
+                {peer.ip}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+
+    if (!isMaster && !peer.mac) {
+      return (
+        <div className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs dark:border-slate-700 dark:bg-slate-800/60">
+          <Icon className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+          <div className="leading-tight">
+            <div className="font-semibold text-slate-700 dark:text-slate-200">{label}</div>
+            {peer.ip ? (
+              <div className="font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
                 {peer.ip}
               </div>
             ) : null}
@@ -613,7 +602,11 @@ export function DeviceDetailPage({
             )}
           </div>
           <div className="mt-1.5 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            {host && host.last_seen > 0 ? formatTimestamp(host.last_seen, true) : 'No active observation yet'}
+            {host && host.last_seen > 0
+              ? formatTimestamp(host.last_seen, true)
+              : active
+                ? 'Currently connected'
+                : 'No active observation yet'}
           </div>
         </Card>
 
@@ -790,17 +783,18 @@ export function DeviceDetailPage({
                             Effective End-to-End Throughput ({hopCount} hops)
                           </div>
                           <div className="mt-0.5 text-amber-800/90 dark:text-amber-200/80">
-                            Limited by the lowest hop rate along the path
                             {limitingHops.length > 0 ? (
                               <>
-                                :{' '}
+                                Limited by the lowest hop rate along the path:{' '}
                                 <span className="font-medium">
                                   {limitingHops
                                     .map((h) => `${h.from.name || 'Node'} → ${h.to.name || 'Node'}`)
                                     .join(', ')}
                                 </span>
                               </>
-                            ) : null}
+                            ) : (
+                              'Effective throughput based on reported hop rates along the path'
+                            )}
                           </div>
                         </div>
                       </div>
@@ -815,23 +809,35 @@ export function DeviceDetailPage({
                 <div className="mt-3 max-w-xl rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/40">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
-                      <Router className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
-                      {data.mesh.parent.role === 'master' || !data.mesh.parent.mac ? (
-                        <button
-                          type="button"
-                          onClick={onOpenSystem}
-                          className="cursor-pointer font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
-                        >
-                          {data.mesh.parent.name || 'Mesh Master'}
-                        </button>
+                      {isMasterRole(data.mesh.parent.role ?? '') ? (
+                        <>
+                          <Router className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
+                          <button
+                            type="button"
+                            onClick={onOpenSystem}
+                            className="cursor-pointer font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
+                          >
+                            {data.mesh.parent.name || 'Mesh Master'}
+                          </button>
+                        </>
+                      ) : data.mesh.parent.mac ? (
+                        <>
+                          <Radio className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
+                          <button
+                            type="button"
+                            onClick={() => onOpenDevice(data.mesh.parent!.mac)}
+                            className="cursor-pointer font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
+                          >
+                            {data.mesh.parent.name || data.mesh.parent.mac}
+                          </button>
+                        </>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => onOpenDevice(data.mesh.parent!.mac)}
-                          className="cursor-pointer font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
-                        >
-                          {data.mesh.parent.name || data.mesh.parent.mac}
-                        </button>
+                        <>
+                          <Network className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            {data.mesh.parent.name || 'Parent Node'}
+                          </span>
+                        </>
                       )}
                     </div>
                     {data.mesh.link ? (

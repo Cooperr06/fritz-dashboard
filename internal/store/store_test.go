@@ -218,6 +218,10 @@ func TestClientStateEventsAndRecentTraffic(t *testing.T) {
 		t.Fatalf("InsertClientEvent: %v", err)
 	}
 
+	// Reset user_version to 0 so reopen exercises the one-time v1 backfill from client_events.
+	if _, err := st.DB().ExecContext(ctx, `PRAGMA user_version = 0`); err != nil {
+		t.Fatalf("reset user_version: %v", err)
+	}
 	// Reopen DB so migrate() performs one-time backfill of legacy event-only MACs.
 	_ = st.Close()
 	st, err = Open(ctx, dbPath)
@@ -581,6 +585,10 @@ func TestClientIPHistoryUpsertBackfillCutoffAndRetention(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InsertClientEvent 2: %v", err)
 	}
+	// Set user_version = 1 so reopen exercises the one-time v2 backfill from client_events.
+	if _, err := st.DB().ExecContext(ctx, `PRAGMA user_version = 1`); err != nil {
+		t.Fatalf("set user_version = 1: %v", err)
+	}
 	if err := st.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -674,5 +682,183 @@ func TestQueryDeviceLogsSorted(t *testing.T) {
 	byDefault, _, err := st.QueryDeviceLogsSorted(ctx, "all", "", "invalid", "bogus", 10, 0)
 	if err != nil || len(byDefault) != 4 || byDefault[0].TS != 4000 || byDefault[3].TS != 1000 {
 		t.Fatalf("unexpected default sort fallback: %+v err=%v", byDefault, err)
+	}
+
+	// raw_time search matches timestamp string.
+	rtRows, rtTotal, err := st.QueryDeviceLogsSorted(ctx, "all", "10:00:02", "ts", "asc", 10, 0)
+	if err != nil || rtTotal != 1 || len(rtRows) != 1 || rtRows[0].TS != 3000 {
+		t.Fatalf("raw_time search mismatch: total=%d rows=%+v err=%v", rtTotal, rtRows, err)
+	}
+
+	// Case-insensitive sorting for category and message (COLLATE NOCASE).
+	caseEntries := []DeviceLogInput{
+		{TS: 5000, RawTime: "24.12.26 10:00:04", Category: "Bravo", Message: "banana"},
+		{TS: 6000, RawTime: "24.12.26 10:00:05", Category: "alpha", Message: "Cherry"},
+		{TS: 7000, RawTime: "24.12.26 10:00:06", Category: "charlie", Message: "apple"},
+	}
+	if _, err := st.UpsertDeviceLogs(ctx, caseEntries, 8000); err != nil {
+		t.Fatalf("UpsertDeviceLogs caseEntries: %v", err)
+	}
+	catCI, _, err := st.QueryDeviceLogsSorted(ctx, "all", "24.12.26 10:00:0", "category", "asc", 20, 0)
+	if err != nil {
+		t.Fatalf("case-insensitive category sort: %v", err)
+	}
+	var gotCats []string
+	for _, r := range catCI {
+		if r.TS >= 5000 {
+			gotCats = append(gotCats, r.Category)
+		}
+	}
+	if strings.Join(gotCats, ",") != "alpha,Bravo,charlie" {
+		t.Fatalf("expected case-insensitive category order [alpha,Bravo,charlie], got %v", gotCats)
+	}
+	msgCI, _, err := st.QueryDeviceLogsSorted(ctx, "all", "24.12.26 10:00:0", "message", "asc", 20, 0)
+	if err != nil {
+		t.Fatalf("case-insensitive message sort: %v", err)
+	}
+	var gotMsgs []string
+	for _, r := range msgCI {
+		if r.TS >= 5000 {
+			gotMsgs = append(gotMsgs, r.Message)
+		}
+	}
+	if strings.Join(gotMsgs, ",") != "apple,banana,Cherry" {
+		t.Fatalf("expected case-insensitive message order [apple,banana,Cherry], got %v", gotMsgs)
+	}
+}
+
+func TestDownsampledFloatAveragesRoundedOneDecimal(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	const group = 3
+	total := MaxSeriesPoints * group
+	base := int64(1800000000)
+
+	// Each bucket of 3 sums to 127 -> avg 42.333333333333336 -> rounded 42.3.
+	for i := 0; i < total; i++ {
+		val := 42.0
+		if i%group == 2 {
+			val = 43.0
+		}
+		v1, v2, v3, v4, v5 := val, val, val, val, val
+		if err := st.InsertBoxResourceSample(ctx, BoxResourceSample{
+			TS:           base + int64(i*10),
+			CPUPct:       &v1,
+			CPUTempC:     &v2,
+			RAMStrictPct: &v3,
+			RAMCachePct:  &v4,
+			RAMFreePct:   &v5,
+		}); err != nil {
+			t.Fatalf("InsertBoxResourceSample %d: %v", i, err)
+		}
+		if err := st.InsertDSLSample(ctx, DSLSample{
+			TS:         base + int64(i*10),
+			SNRDownDB:  val,
+			SNRUpDB:    val,
+			AttnDownDB: val,
+			AttnUpDB:   val,
+		}); err != nil {
+			t.Fatalf("InsertDSLSample %d: %v", i, err)
+		}
+	}
+
+	resSeries, err := st.QueryResourceSeries(ctx, base, base+int64(total*10))
+	if err != nil {
+		t.Fatalf("QueryResourceSeries: %v", err)
+	}
+	if len(resSeries) != MaxSeriesPoints {
+		t.Fatalf("resSeries len = %d, want %d", len(resSeries), MaxSeriesPoints)
+	}
+	for i, r := range resSeries {
+		if r.CPUPct == nil || *r.CPUPct != 42.3 ||
+			r.CPUTempC == nil || *r.CPUTempC != 42.3 ||
+			r.RAMStrictPct == nil || *r.RAMStrictPct != 42.3 ||
+			r.RAMCachePct == nil || *r.RAMCachePct != 42.3 ||
+			r.RAMFreePct == nil || *r.RAMFreePct != 42.3 {
+			t.Fatalf("resSeries[%d] not rounded to 42.3: %+v", i, r)
+		}
+	}
+
+	dslSeries, err := st.QueryDSLSeries(ctx, base, base+int64(total*10))
+	if err != nil {
+		t.Fatalf("QueryDSLSeries: %v", err)
+	}
+	if len(dslSeries) != MaxSeriesPoints {
+		t.Fatalf("dslSeries len = %d, want %d", len(dslSeries), MaxSeriesPoints)
+	}
+	for i, d := range dslSeries {
+		if d.SNRDownDB != 42.3 || d.SNRUpDB != 42.3 || d.AttnDownDB != 42.3 || d.AttnUpDB != 42.3 {
+			t.Fatalf("dslSeries[%d] not rounded to 42.3: %+v", i, d)
+		}
+	}
+}
+
+func TestPrunedIPHistoryNotResurrectedOnRestart(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "no_resurrect.db")
+	st, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	var uv int
+	if err := st.DB().QueryRowContext(ctx, `PRAGMA user_version`).Scan(&uv); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if uv != 2 {
+		t.Fatalf("user_version = %d, want 2", uv)
+	}
+
+	now := int64(1800000000)
+	day := int64(86400)
+	// Insert a 60-day-old event (within 180d log retention, outside 30d IP history retention).
+	if err := st.InsertClientEvent(ctx, ClientEvent{
+		TS: now - 60*day, MAC: "02:00:00:00:00:42", IP: "192.0.2.42", Hostname: "old-host", EventType: "online", Interface: "LAN",
+	}); err != nil {
+		t.Fatalf("InsertClientEvent: %v", err)
+	}
+	if err := st.UpsertClientIPs(ctx, map[string]string{"02:00:00:00:00:42": "192.0.2.42"}, now-60*day); err != nil {
+		t.Fatalf("UpsertClientIPs: %v", err)
+	}
+
+	if err := st.PruneRetention(ctx, now, RetentionConfig{
+		RawDays:        14,
+		TrafficRawDays: 7,
+		Rollup5mDays:   90,
+		Rollup1hDays:   365,
+		LogDays:        180,
+	}); err != nil {
+		t.Fatalf("PruneRetention: %v", err)
+	}
+
+	// Confirm event still exists while IP history was pruned.
+	evs, err := st.GetClientEventsByMAC(ctx, "02:00:00:00:00:42", 10)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("expected retained client_event, got %+v err=%v", evs, err)
+	}
+	hist, err := st.GetClientIPHistory(ctx, "02:00:00:00:00:42", 0, 10)
+	if err != nil || len(hist) != 0 {
+		t.Fatalf("expected pruned client_ip_history, got %+v err=%v", hist, err)
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	st, err = Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.DB().QueryRowContext(ctx, `PRAGMA user_version`).Scan(&uv); err != nil {
+		t.Fatalf("read user_version after reopen: %v", err)
+	}
+	if uv != 2 {
+		t.Fatalf("user_version after reopen = %d, want 2", uv)
+	}
+	histAfter, err := st.GetClientIPHistory(ctx, "02:00:00:00:00:42", 0, 10)
+	if err != nil || len(histAfter) != 0 {
+		t.Fatalf("pruned client_ip_history resurrected after reopen: %+v err=%v", histAfter, err)
 	}
 }

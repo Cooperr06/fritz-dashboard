@@ -19,6 +19,11 @@
   body {
     font-family: var(--font-sans);
   }
+
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']) {
+    cursor: pointer;
+  }
 }
 
 .tabular-nums {
