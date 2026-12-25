@@ -13,7 +13,7 @@ flowchart LR
         HTTP["HTTP Server + Embedded SPA\n(go:embed all:dist)"]
         Auth["Auth & Session Manager\n(HMAC-SHA256 tokens)"]
         Hub["SSE Broadcast Hub\n(GET /api/stream)"]
-        Collector["4-Tier Read-Only Collector\n(10s / 30s / 60s / 300s)"]
+        Collector["4-Tier Read-Only Collector\n(10s active / 60s idle, 30s / 60s / 300s)"]
         Store["SQLite Store\n(modernc.org/sqlite, WAL)"]
     end
 
@@ -57,7 +57,7 @@ flowchart LR
 - On `SIGINT` or `SIGTERM`, the server performs an ordered shutdown:
   1. Cancels the collector context and waits for in-flight tier polls to stop.
   2. Logs out the reused WebUI SID (if `ecoStat` polling is enabled and holds an active SID).
-  3. Drains active HTTP connections and SSE streams gracefully within a bounded shutdown timeout.
+  3. Closes the SSE broadcast hub (`Hub.Close()`) and drains active HTTP connections gracefully within a bounded shutdown timeout.
   4. Closes the SQLite database handle cleanly (flushing WAL state).
 
 ### Container Hardening
@@ -177,7 +177,8 @@ CREATE TABLE IF NOT EXISTS client_presence_samples (
     active_hosts  INTEGER NOT NULL,
     wlan_clients  INTEGER NOT NULL,
     lan_clients   INTEGER NOT NULL,
-    guest_clients INTEGER NOT NULL
+    guest_clients INTEGER NOT NULL,
+    vpn_clients   INTEGER NOT NULL DEFAULT 0
 );
 
 -- 7. Per-radio WLAN statistics (60s interval)
@@ -281,9 +282,9 @@ The collector runs four independent loops, each with its own context timeout and
 
 | Tier | Default Interval | Collected Data | Persistence & Streaming |
 | --- | --- | --- | --- |
-| **Fast** | `10s` | `X_AVM-DE_GetOnlineMonitor` + IGD2 64-bit byte counters (`GetAddonInfos`) | `traffic_samples` + SSE `traffic` event |
+| **Fast** | Adaptive: `10s` active / `60s` idle (`POLL_FAST_IDLE_INTERVAL`) | `X_AVM-DE_GetOnlineMonitor` + IGD2 64-bit byte counters (`GetAddonInfos`) | `traffic_samples` + SSE `traffic` event |
 | **Medium** | `30s` | Optional `WANDSLInterfaceConfig`, WAN PPP/IP info, IPv6 address & prefix, DNS servers, DDNS, MyFRITZ, port mappings, IPv6 firewall status, optional WebUI `ecoStat` (CPU/RAM/temp) | `dsl_samples`, `box_resource_samples`, `wan_events`, `snapshots` + SSE `wan` / `dsl` / `resources` events |
-| **Slow** | `60s` | `WLANConfiguration:1..4` radios & associated stations, Hosts list (enriched with WLAN RSSI/speed/band), Mesh graph, LAN Ethernet stats, DHCP info, filter profiles | `client_presence_samples`, `wlan_samples`, `client_events`, `snapshots` + SSE `clients` / `wlan` events |
+| **Slow** | `60s` | `WLANConfiguration:1..4` radios & associated stations, Hosts list (enriched with WLAN RSSI/speed/band), Mesh graph, LAN Ethernet stats, DHCP info | `client_presence_samples`, `wlan_samples`, `client_events`, `snapshots` + SSE `clients` / `wlan` events |
 | **Rare** | `300s` | DeviceInfo, FirmwareInfo, TimeInfo, StorageInfo, `DeviceLog`, Telephony (numbers, VoIP clients, DECT handsets, TAM, call list), Smart Home devices | `device_logs`, `snapshots` + SSE `device` / `logs` events |
 
 ### Key Collector Behaviors
@@ -334,7 +335,7 @@ sequenceDiagram
 - **Token Storage:** Only `hex(HMAC-SHA256(SESSION_SECRET, random32BToken))` is stored in `sessions`. The raw 32-byte token lives exclusively in the client cookie.
 - **Cookie Flags:** `fritz_dash_session` uses `HttpOnly`, `SameSite=Strict`, and `Path=/`. `Secure` is controlled by `COOKIE_SECURE=auto|true|false` (`auto` sets `Secure` when served over TLS or `X-Forwarded-Proto: https`).
 - **Rate Limiting & Brute-Force Protection:** A per-IP sliding-window limiter caps login attempts to **10 attempts per 5 minutes**. When the router itself returns a non-zero `<BlockTime>`, the delay is surfaced directly to the client.
-- **Expiration & Logout:** Sessions enforce both an **idle TTL** (updating `last_seen`) and a **maximum absolute TTL**. `POST /api/auth/logout` deletes the row from `sessions` and clears the cookie.
+- **Expiration & Logout:** Sessions enforce both an **idle TTL** (updating `last_seen`) and a **maximum absolute TTL**. `POST /api/auth/logout` is idempotent: it deletes the row from `sessions` when present and always clears the cookie, even if the session is expired or missing.
 
 ## Security Boundaries
 
@@ -343,7 +344,8 @@ sequenceDiagram
 3. **SSRF Protection (`FetchPath`):** Secondary XML/JSON paths returned by TR-064 (e.g., host list, mesh list, WLAN device list, call list) are fetched strictly through a guarded helper that validates the resolved hostname equals `FRITZ_HOST` and disables cross-host HTTP redirects.
 4. **TLS Certificate Pinning (Optional):** `FRITZ_TLS_FINGERPRINT` enables SHA-256 leaf-certificate pinning for the FRITZ!Box's self-signed `:49443` HTTPS endpoint.
 5. **HTTP Response Security Headers:** All responses set:
+   - `Content-Security-Policy` (restricting scripts, styles, connections, and framing to same-origin assets; inline theme bootstrap moved to `/theme-init.js`)
    - `X-Content-Type-Options: nosniff`
    - `X-Frame-Options: DENY`
    - `Referrer-Policy: strict-origin-when-cross-origin`
-   - `Cache-Control: no-store` on all `/api/*` endpoints
+   - `Cache-Control: no-store` on all `/api/*` endpoints, except `GET /api/stream` which sets `Cache-Control: no-cache` for SSE streaming

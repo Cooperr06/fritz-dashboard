@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { api, ApiError, triggerUnauthorized } from './client';
 import type { TrafficEventPayload } from '../types/api';
 
 export type StreamStatus = 'connecting' | 'connected' | 'reconnecting';
@@ -65,6 +66,7 @@ export function useEventStream(enabled: boolean): EventStreamState {
     let closed = false;
     let source: EventSource | null = null;
     let retryTimer: number | null = null;
+    let probeController: AbortController | null = null;
 
     const clearTimer = () => {
       if (retryTimer !== null) {
@@ -139,7 +141,35 @@ export function useEventStream(enabled: boolean): EventStreamState {
           source.close();
           source = null;
         }
-        scheduleReconnect();
+        if (closed) return;
+
+        if (probeController) {
+          probeController.abort();
+        }
+        const controller = new AbortController();
+        probeController = controller;
+
+        void api
+          .authMe(controller.signal)
+          .then(() => {
+            if (closed || controller.signal.aborted) return;
+            scheduleReconnect();
+          })
+          .catch((err: unknown) => {
+            if (closed || controller.signal.aborted) return;
+            if (err instanceof ApiError && err.status === 401) {
+              closed = true;
+              clearTimer();
+              triggerUnauthorized();
+              return;
+            }
+            scheduleReconnect();
+          })
+          .finally(() => {
+            if (probeController === controller) {
+              probeController = null;
+            }
+          });
       };
     };
 
@@ -148,6 +178,10 @@ export function useEventStream(enabled: boolean): EventStreamState {
     return () => {
       closed = true;
       clearTimer();
+      if (probeController) {
+        probeController.abort();
+        probeController = null;
+      }
       if (source) {
         source.close();
         source = null;

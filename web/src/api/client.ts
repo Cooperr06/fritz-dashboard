@@ -38,6 +38,12 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
   unauthorizedHandler = handler;
 }
 
+export function triggerUnauthorized(): void {
+  if (unauthorizedHandler) {
+    unauthorizedHandler();
+  }
+}
+
 async function parseErrorResponse(res: Response): Promise<ApiError> {
   const headerRetry = Number.parseInt(res.headers.get('Retry-After') ?? '0', 10);
   let body: Partial<ApiErrorBody> = {};
@@ -67,16 +73,26 @@ interface RequestOptions {
   body?: unknown;
   signal?: AbortSignal;
   skipUnauthorizedRedirect?: boolean;
+  background?: boolean;
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, signal, skipUnauthorizedRedirect = false } = options;
+  const {
+    method = 'GET',
+    body,
+    signal,
+    skipUnauthorizedRedirect = false,
+    background = false,
+  } = options;
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
+  }
+  if (background) {
+    headers['X-Fritz-Background-Refresh'] = '1';
   }
 
   const res = await fetch(path, {
@@ -122,37 +138,60 @@ export const api = {
     });
   },
 
-  overview(signal?: AbortSignal): Promise<OverviewResponse> {
-    return request<OverviewResponse>('/api/overview', { signal });
+  overview(signal?: AbortSignal, background = false): Promise<OverviewResponse> {
+    return request<OverviewResponse>('/api/overview', { signal, background });
   },
 
-  internet(range: TimeRange, signal?: AbortSignal): Promise<InternetResponse> {
-    return request<InternetResponse>(`/api/internet?range=${encodeURIComponent(range)}`, { signal });
+  internet(range: TimeRange, signal?: AbortSignal, background = false): Promise<InternetResponse> {
+    return request<InternetResponse>(`/api/internet?range=${encodeURIComponent(range)}`, {
+      signal,
+      background,
+    });
   },
 
-  dsl(range: TimeRange, signal?: AbortSignal): Promise<DslResponse> {
-    return request<DslResponse>(`/api/dsl?range=${encodeURIComponent(range)}`, { signal });
+  dsl(range: TimeRange, signal?: AbortSignal, background = false): Promise<DslResponse> {
+    return request<DslResponse>(`/api/dsl?range=${encodeURIComponent(range)}`, {
+      signal,
+      background,
+    });
   },
 
-  network(range: TimeRange, signal?: AbortSignal): Promise<NetworkResponse> {
-    return request<NetworkResponse>(`/api/network?range=${encodeURIComponent(range)}`, { signal });
+  network(range: TimeRange, signal?: AbortSignal, background = false): Promise<NetworkResponse> {
+    return request<NetworkResponse>(`/api/network?range=${encodeURIComponent(range)}`, {
+      signal,
+      background,
+    });
   },
 
-  deviceDetail(mac: string, signal?: AbortSignal): Promise<DeviceDetailResponse> {
-    return request<DeviceDetailResponse>(`/api/network/device?mac=${encodeURIComponent(mac)}`, { signal });
+  deviceDetail(
+    mac: string,
+    signal?: AbortSignal,
+    background = false,
+  ): Promise<DeviceDetailResponse> {
+    return request<DeviceDetailResponse>(`/api/network/device?mac=${encodeURIComponent(mac)}`, {
+      signal,
+      background,
+    });
   },
 
-  wifi(range: TimeRange, signal?: AbortSignal): Promise<WifiResponse> {
-    return request<WifiResponse>(`/api/wifi?range=${encodeURIComponent(range)}`, { signal });
+  wifi(range: TimeRange, signal?: AbortSignal, background = false): Promise<WifiResponse> {
+    return request<WifiResponse>(`/api/wifi?range=${encodeURIComponent(range)}`, {
+      signal,
+      background,
+    });
   },
 
-  system(range: TimeRange, signal?: AbortSignal): Promise<SystemResponse> {
-    return request<SystemResponse>(`/api/system?range=${encodeURIComponent(range)}`, { signal });
+  system(range: TimeRange, signal?: AbortSignal, background = false): Promise<SystemResponse> {
+    return request<SystemResponse>(`/api/system?range=${encodeURIComponent(range)}`, {
+      signal,
+      background,
+    });
   },
 
   logs(
     params: { category: LogCategory; q: string; limit: number; offset: number },
     signal?: AbortSignal,
+    background = false,
   ): Promise<LogsResponse> {
     const query = new URLSearchParams({
       category: params.category,
@@ -160,14 +199,14 @@ export const api = {
       limit: String(params.limit),
       offset: String(params.offset),
     });
-    return request<LogsResponse>(`/api/logs?${query.toString()}`, { signal });
+    return request<LogsResponse>(`/api/logs?${query.toString()}`, { signal, background });
   },
 
-  telephony(signal?: AbortSignal): Promise<TelephonyResponse> {
-    return request<TelephonyResponse>('/api/telephony', { signal });
+  telephony(signal?: AbortSignal, background = false): Promise<TelephonyResponse> {
+    return request<TelephonyResponse>('/api/telephony', { signal, background });
   },
 
-  smarthome(signal?: AbortSignal): Promise<SmartHomeResponse> {
-    return request<SmartHomeResponse>('/api/smarthome', { signal });
+  smarthome(signal?: AbortSignal, background = false): Promise<SmartHomeResponse> {
+    return request<SmartHomeResponse>('/api/smarthome', { signal, background });
   },
 };

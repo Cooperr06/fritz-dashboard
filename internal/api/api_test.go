@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -65,6 +66,7 @@ func setupTestServer(t *testing.T) (*httptest.Server, *store.Store, *collector.H
 		SessionIdleTTL:      time.Hour,
 		SessionMaxTTL:       24 * time.Hour,
 		CookieSecure:        config.CookieSecureAuto,
+		TrustedProxies:      []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 		PollFastInterval:    10 * time.Second,
 		PollMediumInterval:  30 * time.Second,
 		PollSlowInterval:    60 * time.Second,
@@ -94,9 +96,10 @@ func setupTestServer(t *testing.T) (*httptest.Server, *store.Store, *collector.H
 	col := collector.New(cfg, nil, nil, st, hub, nil)
 
 	distFS := fstest.MapFS{
-		"index.html": {Data: []byte("<html><body>SPA</body></html>")},
-		".gitkeep":   {Data: []byte("secret-marker")},
-		"app.js":     {Data: []byte("console.log('ok');")},
+		"index.html":    {Data: []byte("<html><body>SPA</body></html>")},
+		".gitkeep":      {Data: []byte("secret-marker")},
+		"sub/.env":      {Data: []byte("SECRET=1")},
+		"assets/app.js": {Data: []byte("console.log('ok');")},
 	}
 
 	srv := NewServer(st, col, hub, authMgr, distFS, nil)
@@ -245,18 +248,28 @@ func TestAPIAuthFlowEndpointsSSEAndSPA(t *testing.T) {
 		}
 	}
 
-	// 6. Verify overview traffic.history and device detail endpoint.
+	// 6. Verify overview traffic.history, qos.ds 2-element format, wifi_other, and device detail endpoint.
 	_, ovBody := authGet("/api/overview")
 	var ovJSON struct {
 		Traffic struct {
 			History []json.RawMessage `json:"history"`
+			QoS     struct {
+				DS []int64 `json:"ds"`
+				US []int64 `json:"us"`
+			} `json:"qos"`
 		} `json:"traffic"`
+		Clients struct {
+			WifiOther int `json:"wifi_other"`
+		} `json:"clients"`
 	}
 	if err := json.Unmarshal(ovBody, &ovJSON); err != nil {
 		t.Fatalf("unmarshal overview: %v", err)
 	}
 	if ovJSON.Traffic.History == nil {
 		t.Fatalf("expected traffic.history array in overview response")
+	}
+	if len(ovJSON.Traffic.QoS.DS) != 2 || len(ovJSON.Traffic.QoS.US) != 4 {
+		t.Fatalf("unexpected qos shapes: ds=%v us=%v", ovJSON.Traffic.QoS.DS, ovJSON.Traffic.QoS.US)
 	}
 
 	// Unauthenticated device detail request must return 401.
@@ -290,7 +303,11 @@ func TestAPIAuthFlowEndpointsSSEAndSPA(t *testing.T) {
 		"links":[{"source":"m","target":"w","type":"wifi","band":"5GHz","rx_mbps":866,"tx_mbps":780,"signal_percent":85}]
 	}`), now)
 	rDev, bDev := authGet("/api/network/device?mac=02:00:00:00:00:10")
-	if rDev.StatusCode != http.StatusOK || !strings.Contains(string(bDev), `"workstation"`) || !strings.Contains(string(bDev), `"in_mesh":true`) {
+	if rDev.StatusCode != http.StatusOK ||
+		!strings.Contains(string(bDev), `"workstation"`) ||
+		!strings.Contains(string(bDev), `"in_mesh":true`) ||
+		!strings.Contains(string(bDev), `"role":"client"`) ||
+		!strings.Contains(string(bDev), `"role":"master"`) {
 		t.Fatalf("device detail = %d body=%s", rDev.StatusCode, bDev)
 	}
 	rDormant, bDormant := authGet("/api/network/device?mac=02:00:00:00:00:20")
@@ -345,7 +362,17 @@ func TestAPIAuthFlowEndpointsSSEAndSPA(t *testing.T) {
 		t.Fatalf("SSE missing events: connected=%v traffic=%v", seenConnected, seenTraffic)
 	}
 
-	// 9. Logout invalidates session.
+	// 9. Logout invalidates session and is idempotent without a cookie.
+	loNoCookie, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/auth/logout", bytes.NewReader(nil))
+	loNoResp, err := client.Do(loNoCookie)
+	if err != nil {
+		t.Fatalf("logout without cookie: %v", err)
+	}
+	_ = loNoResp.Body.Close()
+	if loNoResp.StatusCode != http.StatusOK {
+		t.Fatalf("logout without cookie = %d, want 200", loNoResp.StatusCode)
+	}
+
 	loReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/auth/logout", bytes.NewReader(nil))
 	loReq.AddCookie(sessionCookie)
 	loResp, err := client.Do(loReq)
@@ -360,17 +387,160 @@ func TestAPIAuthFlowEndpointsSSEAndSPA(t *testing.T) {
 		t.Fatalf("expected 401 after logout, got %d", r.StatusCode)
 	}
 
-	// 10. SPA fallback serves index.html and NEVER serves .gitkeep.
+	// 10. SPA fallback serves index.html with CSP & Cache-Control, handles HEAD, and blocks dotfiles in any segment.
 	spaResp, _ := client.Get(ts.URL + "/internet")
 	spaBody, _ := io.ReadAll(spaResp.Body)
 	_ = spaResp.Body.Close()
 	if spaResp.StatusCode != http.StatusOK || !strings.Contains(string(spaBody), "SPA") {
 		t.Fatalf("SPA fallback failed: %d %s", spaResp.StatusCode, spaBody)
 	}
+	if !strings.Contains(spaResp.Header.Get("Content-Security-Policy"), "default-src 'self'") {
+		t.Fatalf("missing CSP header on /: %v", spaResp.Header)
+	}
+	if spaResp.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("expected no-cache on SPA HTML, got %q", spaResp.Header.Get("Cache-Control"))
+	}
+	headResp, _ := client.Head(ts.URL + "/internet")
+	headBody, _ := io.ReadAll(headResp.Body)
+	_ = headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK || len(headBody) != 0 {
+		t.Fatalf("HEAD /internet = %d body=%d bytes", headResp.StatusCode, len(headBody))
+	}
+	assetResp, _ := client.Get(ts.URL + "/assets/app.js")
+	_ = assetResp.Body.Close()
+	if !strings.Contains(assetResp.Header.Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable cache-control on /assets/*, got %q", assetResp.Header.Get("Cache-Control"))
+	}
 	gkResp, _ := client.Get(ts.URL + "/.gitkeep")
 	gkBody, _ := io.ReadAll(gkResp.Body)
 	_ = gkResp.Body.Close()
 	if gkResp.StatusCode != http.StatusNotFound || strings.Contains(string(gkBody), "secret-marker") {
 		t.Fatalf(".gitkeep must not be served: %d %s", gkResp.StatusCode, gkBody)
+	}
+	subDotResp, _ := client.Get(ts.URL + "/sub/.env")
+	_ = subDotResp.Body.Close()
+	if subDotResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("nested dotfile /sub/.env must return 404, got %d", subDotResp.StatusCode)
+	}
+
+	// 11. H1: Hub.Close() unblocks active SSE stream cleanly.
+	r2 := postLogin(`{"username":"admin","password":"ok"}`, "192.0.2.6")
+	_ = r2.Body.Close()
+	var cookie2 *http.Cookie
+	for _, c := range r2.Cookies() {
+		if c.Name == auth.CookieName {
+			cookie2 = c
+		}
+	}
+	sseCtx2, sseCancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+	defer sseCancel2()
+	sseReq2, _ := http.NewRequestWithContext(sseCtx2, http.MethodGet, ts.URL+"/api/stream", nil)
+	sseReq2.AddCookie(cookie2)
+	sseResp2, err := client.Do(sseReq2)
+	if err != nil {
+		t.Fatalf("SSE2 open: %v", err)
+	}
+	defer sseResp2.Body.Close()
+	hub.Close()
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.ReadAll(sseResp2.Body)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Hub.Close() did not unblock SSE stream")
+	}
+
+	// 12. H3: ValidateSession rejects deleted/revoked session token.
+	// 13. C1: nil hub returns 503 before writing SSE headers.
+	nilHubSrv := NewServer(st, nil, nil, nil, nil, nil)
+	rec503 := httptest.NewRecorder()
+	nilHubSrv.handleStream(rec503, httptest.NewRequest(http.MethodGet, "/api/stream", nil))
+	if rec503.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil hub /api/stream = %d, want 503", rec503.Code)
+	}
+}
+
+func TestSSESessionRevocationAndImmediateDelivery(t *testing.T) {
+	ts, _, hub, _ := setupTestServer(t)
+	client := ts.Client()
+
+	// Login to get a session cookie.
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/auth/login", strings.NewReader(`{"username":"admin","password":"ok"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", "192.0.2.50")
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	_ = res.Body.Close()
+	var cookie *http.Cookie
+	for _, c := range res.Cookies() {
+		if c.Name == auth.CookieName {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatalf("missing session cookie")
+	}
+
+	// C1: open SSE, publish as soon as SubscriberCount > 0 (proving Subscribe runs before/with connected).
+	sseCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/stream", nil)
+	sseReq.AddCookie(cookie)
+
+	go func() {
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			if hub.SubscriberCount() > 0 {
+				hub.Publish(collector.Event{Type: "traffic", Data: []byte(`{"ts":99,"down_bps":123,"up_bps":45}`)})
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+
+	sseResp, err := client.Do(sseReq)
+	if err != nil {
+		t.Fatalf("SSE open: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	reader := bufio.NewReader(sseResp.Body)
+	var seenTraffic bool
+	for i := 0; i < 12 && !seenTraffic; i++ {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			break
+		}
+		if strings.Contains(line, `"down_bps":123`) {
+			seenTraffic = true
+		}
+	}
+	if !seenTraffic {
+		t.Fatalf("C1: did not receive immediately published SSE traffic event")
+	}
+
+	// Revoke session via logout and confirm subsequent /api/stream returns 401.
+	loReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/auth/logout", nil)
+	loReq.AddCookie(cookie)
+	loResp, err := client.Do(loReq)
+	if err != nil {
+		t.Fatalf("logout: %v", err)
+	}
+	_ = loResp.Body.Close()
+
+	revReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/stream", nil)
+	revReq.AddCookie(cookie)
+	revResp, err := client.Do(revReq)
+	if err != nil {
+		t.Fatalf("revoked stream req: %v", err)
+	}
+	_ = revResp.Body.Close()
+	if revResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked session /api/stream = %d, want 401", revResp.StatusCode)
 	}
 }

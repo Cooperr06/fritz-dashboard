@@ -19,12 +19,13 @@ This document defines the public container deployment contract for `fritz-dashbo
 | `FRITZ_ENABLE_WEBUI_METRICS` | `true` | No | Boolean. Enables optional read-only `data.lua?page=ecoStat` polling for CPU, RAM, and temperature metrics. |
 | `FRITZ_REQUIRED_RIGHTS` | `BoxAdmin,App` | No | Comma-separated AVM user rights required to sign in to the UI. Set empty to allow any valid FRITZ!Box user (not recommended). |
 | `FRITZ_ALLOWED_USERS` | *(empty)* | No | Optional comma-separated username allowlist for UI login. Empty means any user meeting `FRITZ_REQUIRED_RIGHTS`. |
-| `SESSION_SECRET` | *(empty)* | **Yes** | Secret key for HMAC-hashing session tokens. Generate at least 32 random bytes (e.g., `openssl rand -hex 32`). |
+| `SESSION_SECRET` | *(empty)* | **Yes** | Secret key for HMAC-hashing session tokens. Minimum `32` characters; placeholder values (e.g., `change-me...`) are rejected at startup. Generate with `openssl rand -hex 32`. |
 | `SESSION_IDLE_TTL` | `12h` | No | Go duration (`> 0`). Sliding idle timeout for authenticated sessions; must not exceed `SESSION_MAX_TTL`. |
 | `SESSION_MAX_TTL` | `168h` | No | Go duration (`> 0`). Absolute maximum session lifetime regardless of activity. |
-| `COOKIE_SECURE` | `auto` | No | One of `auto`, `true`, or `false`. In `auto` mode, sets `Secure` when `X-Forwarded-Proto: https` or TLS is detected. |
+| `COOKIE_SECURE` | `auto` | No | One of `auto`, `true`, or `false`. In `auto` mode, sets `Secure` when TLS is detected or `X-Forwarded-Proto: https` arrives from a trusted proxy. |
+| `TRUSTED_PROXIES` | *(empty)* | No | Optional comma-separated reverse-proxy IPs or CIDRs (e.g., `127.0.0.1,::1,10.0.0.0/8`). `X-Forwarded-For` and `X-Forwarded-Proto` are only trusted from these sources; when empty, forwarding headers are ignored. |
 | `POLL_FAST_INTERVAL` | `10s` | No | Go duration (`>= 5s` recommended). Online monitor / live throughput tier when at least one dashboard tab is connected via SSE. |
-| `POLL_FAST_IDLE_INTERVAL` | `60s` | No | Go duration (`>= 10s` recommended). Reduced online monitor polling interval when no dashboard viewers are connected. |
+| `POLL_FAST_IDLE_INTERVAL` | `60s` | No | Go duration (`>= POLL_FAST_INTERVAL`). Reduced online monitor polling interval when no dashboard viewers are connected. |
 | `POLL_MEDIUM_INTERVAL` | `30s` | No | Go duration (`>= 10s` recommended). DSL statistics and optional `ecoStat` tier. |
 | `POLL_SLOW_INTERVAL` | `60s` | No | Go duration (`>= 30s` recommended). Hosts, mesh topology, Wi-Fi, LAN/DHCP tier. |
 | `POLL_RARE_INTERVAL` | `300s` | No | Go duration (`>= 60s` recommended). Event log, firmware/NTP/USB, telephony, Smart Home tier. |
@@ -34,6 +35,7 @@ This document defines the public container deployment contract for `fritz-dashbo
 | `RETENTION_ROLLUP_1H_DAYS` | `365` | No | Positive integer. Retention for 1-hour traffic rollups. |
 | `RETENTION_LOG_DAYS` | `180` | No | Positive integer. Retention for deduplicated reboot-surviving event log entries. |
 | `LOG_LEVEL` | `info` | No | One of `debug`, `info`, `warn`, `error`. Structured logger verbosity. |
+| `TZ` | *(UTC)* | No | Optional IANA timezone name (e.g., `Europe/Berlin`) used for DST-accurate `DeviceLog` and `CallList` timestamp parsing inside distroless (embedded Go `tzdata`). |
 
 ---
 
@@ -49,7 +51,7 @@ This document defines the public container deployment contract for `fritz-dashbo
 | Ephemeral tempfs | `tmpfs: [/tmp]` |
 | Exposed port | `8080` (TCP) |
 | Healthcheck command | `["/fritz-dashboard", "-healthcheck"]` (probes `http://127.0.0.1:<port>/api/healthz` and exits `0` on `200`) |
-| Supported architectures | `linux/arm64` (primary); optional `linux/amd64` |
+| Supported architectures | `linux/arm64, linux/amd64` |
 
 ---
 

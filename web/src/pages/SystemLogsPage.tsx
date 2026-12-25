@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -80,9 +80,9 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
   }, [searchInput]);
 
   const loadSystem = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, background = false) => {
       try {
-        const res = await api.system(range, signal);
+        const res = await api.system(range, signal, background);
         setSys(res);
         setSysError(null);
       } catch (err) {
@@ -96,12 +96,15 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
   );
 
   const loadLogs = useCallback(
-    async (signal?: AbortSignal) => {
-      setLoadingLogs(true);
+    async (signal?: AbortSignal, background = false) => {
+      if (!background) {
+        setLoadingLogs(true);
+      }
       try {
         const res = await api.logs(
           { category, q: debouncedQuery, limit: PAGE_LIMIT, offset },
           signal,
+          background,
         );
         setLogs(res);
         setLogsError(null);
@@ -115,17 +118,54 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
     [category, debouncedQuery, offset],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadSystem(controller.signal);
-    return () => controller.abort();
-  }, [loadSystem, revisions.resources, revisions.device]);
+  const sysRevSum = revisions.resources + revisions.device;
+  const prevSysRevRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const isSseReload = prevSysRevRef.current !== null && prevSysRevRef.current !== sysRevSum;
+    prevSysRevRef.current = sysRevSum;
+
     const controller = new AbortController();
-    void loadLogs(controller.signal);
-    return () => controller.abort();
-  }, [loadLogs, revisions.logs]);
+    if (!isSseReload) {
+      void loadSystem(controller.signal, false);
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(() => {
+      void loadSystem(controller.signal, true);
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadSystem, sysRevSum]);
+
+  const logsRevSum = revisions.logs;
+  const prevLogsRevRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const isSseReload = prevLogsRevRef.current !== null && prevLogsRevRef.current !== logsRevSum;
+    prevLogsRevRef.current = logsRevSum;
+
+    const controller = new AbortController();
+    if (!isSseReload) {
+      void loadLogs(controller.signal, false);
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(() => {
+      void loadLogs(controller.signal, true);
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadLogs, logsRevSum]);
+
+  useEffect(() => {
+    if (!logs) return;
+    if ((logs.total === 0 && offset > 0) || (logs.total > 0 && offset >= logs.total)) {
+      setOffset(0);
+    }
+  }, [logs, offset]);
 
   const resourceOption = useMemo<EChartsCoreOption>(() => {
     const tokens = chartThemeTokens(theme);
@@ -202,10 +242,11 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
   }
 
   const totalLogs = logs?.total ?? 0;
-  const currentStart = totalLogs === 0 ? 0 : offset + 1;
-  const currentEnd = Math.min(offset + PAGE_LIMIT, totalLogs);
-  const canPrev = offset > 0;
-  const canNext = offset + PAGE_LIMIT < totalLogs;
+  const safeOffset = totalLogs === 0 ? 0 : Math.min(offset, Math.max(0, totalLogs - 1));
+  const currentStart = totalLogs === 0 ? 0 : safeOffset + 1;
+  const currentEnd = Math.min(safeOffset + PAGE_LIMIT, totalLogs);
+  const canPrev = safeOffset > 0;
+  const canNext = safeOffset + PAGE_LIMIT < totalLogs;
 
   return (
     <div className="space-y-6">

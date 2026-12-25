@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowRight,
@@ -47,7 +47,35 @@ type SortField = 'name' | 'ip' | 'interface' | 'speed_mbps' | 'signal' | 'active
 
 function isWifiInterface(host: NetworkHost): boolean {
   const s = `${host.interface} ${host.band}`.toLowerCase();
-  return s.includes('wi') || s.includes('wlan') || s.includes('2.4') || s.includes('5g') || s.includes('6g');
+  return (
+    s.includes('wi-fi') ||
+    s.includes('wifi') ||
+    s.includes('wlan') ||
+    s.includes('802.11') ||
+    s.includes('2.4') ||
+    s.includes('5g') ||
+    s.includes('6g')
+  );
+}
+
+function getHostSignalDbm(host: NetworkHost): number | null {
+  if (host.signal_dbm === null || host.signal_dbm === 0) return null;
+  if (host.signal_percent === 0 && host.signal_dbm <= -100) return null;
+  return host.signal_dbm;
+}
+
+function getHostSignalPercent(host: NetworkHost): number | null {
+  return typeof host.signal_percent === 'number' && host.signal_percent > 0
+    ? host.signal_percent
+    : null;
+}
+
+function signalSortScore(host: NetworkHost): number | null {
+  const dbm = getHostSignalDbm(host);
+  if (dbm !== null) return dbm;
+  const pct = getHostSignalPercent(host);
+  if (pct !== null) return pct - 100;
+  return null;
 }
 
 function isLanInterface(host: NetworkHost): boolean {
@@ -90,9 +118,9 @@ export function NetworkMeshPage({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, background = false) => {
       try {
-        const res = await api.network(range, signal);
+        const res = await api.network(range, signal, background);
         setData(res);
         setError(null);
       } catch (err) {
@@ -105,11 +133,26 @@ export function NetworkMeshPage({
     [range],
   );
 
+  const revSum = revisions.clients + revisions.wlan;
+  const prevRevRef = useRef<number | null>(null);
+
   useEffect(() => {
+    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
+    prevRevRef.current = revSum;
+
     const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load, revisions.clients, revisions.wlan]);
+    if (!isSseReload) {
+      void load(controller.signal, false);
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(() => {
+      void load(controller.signal, true);
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [load, revSum]);
 
   const presenceOption = useMemo<EChartsCoreOption>(() => {
     const tokens = chartThemeTokens(theme);
@@ -223,8 +266,11 @@ export function NetworkMeshPage({
         case 'speed_mbps':
           return (a.speed_mbps - b.speed_mbps) * mult;
         case 'signal': {
-          const av = a.signal_dbm ?? (a.signal_percent !== undefined && a.signal_percent !== null ? a.signal_percent - 100 : -999);
-          const bv = b.signal_dbm ?? (b.signal_percent !== undefined && b.signal_percent !== null ? b.signal_percent - 100 : -999);
+          const av = signalSortScore(a);
+          const bv = signalSortScore(b);
+          if (av === null && bv === null) return 0;
+          if (av === null) return 1;
+          if (bv === null) return -1;
           return (av - bv) * mult;
         }
         case 'active':
@@ -535,11 +581,13 @@ export function NetworkMeshPage({
                       {host.speed_mbps > 0 ? `${host.speed_mbps} Mbit/s` : '—'}
                     </td>
                     <td className="px-4 py-2.5 font-mono tabular-nums">
-                      {host.signal_dbm !== null
-                        ? `${host.signal_dbm} dBm`
-                        : typeof host.signal_percent === 'number'
-                          ? `${host.signal_percent}%`
-                          : '—'}
+                      {(() => {
+                        const dbm = getHostSignalDbm(host);
+                        if (dbm !== null) return `${dbm} dBm`;
+                        const pct = getHostSignalPercent(host);
+                        if (pct !== null) return `${pct}%`;
+                        return '—';
+                      })()}
                     </td>
                     <td className="px-4 py-2.5">
                       <StatusPill tone={host.active ? 'emerald' : 'slate'} dot>
@@ -583,16 +631,43 @@ export function NetworkMeshPage({
         ) : (
           <ul className="divide-y divide-slate-200 dark:divide-slate-800">
             {data.transitions.slice(0, 30).map((t, idx) => {
-              const online = t.state.toLowerCase() === 'online' || t.state.toLowerCase() === 'connected';
+              const lower = t.state.toLowerCase();
+              const isOnline = lower === 'online' || lower === 'connected';
+              const isOffline = lower === 'offline' || lower === 'disconnected';
+              const isIpChange = lower === 'ip_change';
+              const isIfaceChange = lower === 'iface_change';
+              const tone = isOnline
+                ? 'emerald'
+                : isOffline
+                  ? 'rose'
+                  : isIpChange
+                    ? 'cyan'
+                    : isIfaceChange
+                      ? 'amber'
+                      : 'slate';
+              const label = isOnline
+                ? 'Online'
+                : isOffline
+                  ? 'Offline'
+                  : isIpChange
+                    ? 'IP changed'
+                    : isIfaceChange
+                      ? 'Interface changed'
+                      : t.state;
+              const showInterface =
+                Boolean(t.interface) &&
+                (!t.details ||
+                  (t.details !== t.interface &&
+                    !t.details.toLowerCase().includes(t.interface.toLowerCase())));
               return (
                 <li
                   key={`${t.ts}-${t.mac}-${idx}`}
                   className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs"
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <StatusPill tone={online ? 'emerald' : 'rose'} dot>
+                    <StatusPill tone={tone} dot>
                       <ArrowRight className="h-3 w-3" />
-                      {online ? 'Online' : 'Offline'}
+                      {label}
                     </StatusPill>
                     <div className="min-w-0">
                       {t.mac ? (
@@ -608,7 +683,7 @@ export function NetworkMeshPage({
                           {t.name || t.mac}
                         </span>
                       )}
-                      {t.interface ? (
+                      {showInterface ? (
                         <span className="ml-2 text-slate-500 dark:text-slate-400">
                           {t.interface}
                         </span>

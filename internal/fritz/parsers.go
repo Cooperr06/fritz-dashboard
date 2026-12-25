@@ -322,7 +322,6 @@ type WLANDevice struct {
 	Index          int    `json:"index"`
 	MACAddress     string `json:"mac"`
 	IPAddress      string `json:"ip"`
-	AuthState      bool   `json:"auth_state"`
 	Speed          int    `json:"speed"`
 	SignalStrength int    `json:"signal_strength"`
 }
@@ -334,7 +333,6 @@ func ParseWLANDeviceListXML(data []byte) ([]WLANDevice, error) {
 			Index          string `xml:"AssociatedDeviceIndex"`
 			MACAddress     string `xml:"AssociatedDeviceMACAddress"`
 			IPAddress      string `xml:"AssociatedDeviceIPAddress"`
-			AuthState      string `xml:"AssociatedDeviceAuthState"`
 			Speed          string `xml:"X_AVM-DE_Speed"`
 			SignalStrength string `xml:"X_AVM-DE_SignalStrength"`
 		} `xml:"Item"`
@@ -349,7 +347,6 @@ func ParseWLANDeviceListXML(data []byte) ([]WLANDevice, error) {
 			Index:          parseInt(it.Index),
 			MACAddress:     strings.ToUpper(strings.TrimSpace(it.MACAddress)),
 			IPAddress:      strings.TrimSpace(it.IPAddress),
-			AuthState:      parseBool(it.AuthState),
 			Speed:          parseInt(it.Speed),
 			SignalStrength: parseInt(it.SignalStrength),
 		})
@@ -373,8 +370,16 @@ type CallEntry struct {
 	Duration     string `json:"duration"`
 }
 
-// ParseCallListXML decodes the XML call history returned by calllist.lua.
+// ParseCallListXML decodes the XML call history returned by calllist.lua using time.Local.
 func ParseCallListXML(data []byte) ([]CallEntry, error) {
+	return ParseCallListXMLInLocation(data, time.Local)
+}
+
+// ParseCallListXMLInLocation decodes the XML call history returned by calllist.lua using loc.
+func ParseCallListXMLInLocation(data []byte, loc *time.Location) ([]CallEntry, error) {
+	if loc == nil {
+		loc = time.Local
+	}
 	var raw struct {
 		Calls []struct {
 			ID           string `xml:"Id"`
@@ -398,9 +403,9 @@ func ParseCallListXML(data []byte) ([]CallEntry, error) {
 	for _, c := range raw.Calls {
 		dateStr := strings.TrimSpace(c.Date)
 		var ts int64
-		if t, err := time.ParseInLocation("02.01.06 15:04", dateStr, time.Local); err == nil {
+		if t, err := time.ParseInLocation("02.01.06 15:04", dateStr, loc); err == nil {
 			ts = t.Unix()
-		} else if t, err := time.ParseInLocation("02.01.06 15:04:05", dateStr, time.Local); err == nil {
+		} else if t, err := time.ParseInLocation("02.01.06 15:04:05", dateStr, loc); err == nil {
 			ts = t.Unix()
 		}
 		out = append(out, CallEntry{
@@ -462,49 +467,6 @@ func ParseVoIPNumbersXML(rawXML string) ([]VoIPNumber, error) {
 			Type:     strings.TrimSpace(it.Type),
 			Provider: prov,
 			Status:   status,
-		})
-	}
-	return out, nil
-}
-
-// VoIPClient represents a registered IP phone/VoIP client.
-type VoIPClient struct {
-	Index           int    `json:"index"`
-	Registrar       string `json:"registrar"`
-	UserName        string `json:"username"`
-	PhoneName       string `json:"phone_name"`
-	OutGoingNumber  string `json:"outgoing_number"`
-	ExternalAllowed bool   `json:"external_allowed"`
-}
-
-// ParseVoIPClientsXML parses NewX_AVM-DE_ClientList XML from X_VoIP:1#X_AVM-DE_GetClients.
-func ParseVoIPClientsXML(rawXML string) ([]VoIPClient, error) {
-	if strings.TrimSpace(rawXML) == "" {
-		return []VoIPClient{}, nil
-	}
-	var raw struct {
-		Items []struct {
-			Index           string `xml:"X_AVM-DE_ClientIndex"`
-			Registrar       string `xml:"X_AVM-DE_ClientRegistrar"`
-			UserName        string `xml:"X_AVM-DE_ClientUsername"`
-			PhoneName       string `xml:"X_AVM-DE_PhoneName"`
-			OutGoingNumber  string `xml:"X_AVM-DE_OutGoingNumber"`
-			ExternalAllowed string `xml:"X_AVM-DE_ExternalRegistration"`
-		} `xml:"Item"`
-	}
-	dec := NewXMLDecoder(strings.NewReader(rawXML))
-	if err := dec.Decode(&raw); err != nil {
-		return nil, err
-	}
-	out := make([]VoIPClient, 0, len(raw.Items))
-	for _, it := range raw.Items {
-		out = append(out, VoIPClient{
-			Index:           parseInt(it.Index),
-			Registrar:       strings.TrimSpace(it.Registrar),
-			UserName:        strings.TrimSpace(it.UserName),
-			PhoneName:       strings.TrimSpace(it.PhoneName),
-			OutGoingNumber:  strings.TrimSpace(it.OutGoingNumber),
-			ExternalAllowed: parseBool(it.ExternalAllowed),
 		})
 	}
 	return out, nil
@@ -633,48 +595,35 @@ func ParseHomeautoDevice(fields map[string]string) HomeautoDevice {
 	}
 
 	if switchEnabled {
-		st := strings.ToLower(strings.TrimSpace(fields["NewSwitchState"]))
-		switch st {
-		case "on", "off":
-			dev.SwitchState = st
-		default:
-			dev.SwitchState = st
-		}
+		dev.SwitchState = strings.ToLower(strings.TrimSpace(fields["NewSwitchState"]))
 	}
 
 	if mmEnabled {
-		if raw := strings.TrimSpace(fields["NewMultimeterPower"]); raw != "" && raw != "0" {
-			v := float64(parseInt64(raw)) / 100.0
-			dev.PowerW = &v
-		} else if raw == "0" {
-			v := 0.0
+		if n, ok := parseOptionalInt64(fields["NewMultimeterPower"]); ok {
+			v := float64(n) / 100.0
 			dev.PowerW = &v
 		}
-		if raw := strings.TrimSpace(fields["NewMultimeterEnergy"]); raw != "" {
-			v := float64(parseInt64(raw)) / 1000.0
+		if n, ok := parseOptionalInt64(fields["NewMultimeterEnergy"]); ok {
+			v := float64(n) / 1000.0
 			dev.EnergyKWh = &v
 		}
 	}
 
 	if tempEnabled {
-		if raw := strings.TrimSpace(fields["NewTemperatureCelsius"]); raw != "" {
-			v := float64(parseInt64(raw)) / 10.0
+		if n, ok := parseOptionalInt64(fields["NewTemperatureCelsius"]); ok {
+			v := float64(n) / 10.0
 			dev.TempC = &v
 		}
 	}
 
 	if hkrEnabled {
 		if dev.TempC == nil {
-			if raw := strings.TrimSpace(fields["NewHkrIsTemperature"]); raw != "" {
-				n := parseInt(raw)
-				if n >= 16 && n <= 56 {
-					v := float64(n) / 2.0
-					dev.TempC = &v
-				}
+			if n, ok := parseOptionalInt64(fields["NewHkrIsTemperature"]); ok && n >= 16 && n <= 56 {
+				v := float64(n) / 2.0
+				dev.TempC = &v
 			}
 		}
-		if raw := strings.TrimSpace(fields["NewHkrSetTemperature"]); raw != "" {
-			n := parseInt(raw)
+		if n, ok := parseOptionalInt64(fields["NewHkrSetTemperature"]); ok {
 			switch {
 			case n >= 16 && n <= 56:
 				v := float64(n) / 2.0
@@ -693,6 +642,18 @@ func ParseHomeautoDevice(fields map[string]string) HomeautoDevice {
 	return dev
 }
 
+func parseOptionalInt64(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "INVALID") {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
 // DeviceLogEntry represents a single parsed line from DeviceInfo:1#GetDeviceLog.
 type DeviceLogEntry struct {
 	RawTime   string
@@ -702,8 +663,16 @@ type DeviceLogEntry struct {
 }
 
 // ParseDeviceLog parses FRITZ!Box DeviceLog lines ("DD.MM.YY HH:MM:SS <message>")
-// and classifies each message into internet, wifi, telephony, usb, or system.
+// using time.Local and classifies each message into internet, wifi, telephony, usb, or system.
 func ParseDeviceLog(raw string) []DeviceLogEntry {
+	return ParseDeviceLogInLocation(raw, time.Local)
+}
+
+// ParseDeviceLogInLocation parses FRITZ!Box DeviceLog lines using loc.
+func ParseDeviceLogInLocation(raw string, loc *time.Location) []DeviceLogEntry {
+	if loc == nil {
+		loc = time.Local
+	}
 	lines := strings.Split(raw, "\n")
 	out := make([]DeviceLogEntry, 0, len(lines))
 	for _, line := range lines {
@@ -712,7 +681,7 @@ func ParseDeviceLog(raw string) []DeviceLogEntry {
 			continue
 		}
 		rawTime := line[:17]
-		t, err := time.ParseInLocation("02.01.06 15:04:05", rawTime, time.Local)
+		t, err := time.ParseInLocation("02.01.06 15:04:05", rawTime, loc)
 		if err != nil {
 			continue
 		}
@@ -733,14 +702,24 @@ func ParseDeviceLog(raw string) []DeviceLogEntry {
 // ClassifyLogCategory classifies German and English FRITZ!Box log messages.
 func ClassifyLogCategory(msg string) string {
 	low := strings.ToLower(msg)
-	switch {
-	case containsAny(low, "wlan", "wi-fi", "wifi", "repeater", "mesh", "funkkanal", "radarerkennung", "radar", "anmeldung", "abmeldung", "wireless"):
-		// Distinguish Wi-Fi registration from VPN/GUI user logins.
-		if containsAny(low, "anmeldung", "abmeldung") && !containsAny(low, "wlan", "wi-fi", "wifi", "ghz", "mac", "station") {
-			return "system"
+
+	// Disambiguate German "Anmeldung"/"Abmeldung" first so telephony and WLAN
+	// registrations are classified accurately instead of falling into system.
+	if containsAny(low, "anmeldung", "abmeldung") {
+		if containsAny(low, "voip", "sip", "telefonie", "telefon", "rufnummer", "isdn", "dect", "fax") {
+			return "telephony"
 		}
+		if containsAny(low, "wlan", "wi-fi", "wifi", "repeater", "wps", "5-ghz", "2,4-ghz", "2.4-ghz", "6-ghz", "mac", "station", "mesh") {
+			return "wifi"
+		}
+		return "system"
+	}
+
+	switch {
+	case containsAny(low, "wlan", "wi-fi", "wifi", "repeater", "mesh", "funkkanal", "radarerkennung", "radar", "wps", "wireless"):
 		return "wifi"
-	case containsAny(low, "telefon", "telephony", "voip", "dect", "sip", "rufnummer", "anruf", "fax", "anrufbeantworter", "internettelefonie", "call"):
+	case containsAny(low, "telefon", "telephony", "voip", "dect", "sip", "rufnummer", "anruf", "fax", "anrufbeantworter", "internettelefonie", "isdn") ||
+		containsWord(low, "call") || containsWord(low, "calls"):
 		return "telephony"
 	case containsAny(low, "internet", "dsl", "pppoe", "ipv6", "ipv4", "präfix", "prefix", "dns", "vpn", "wireguard", "ipsec", "myfritz", "dyndns", "ddns", "verbindung getrennt", "verbindung hergestellt", "synchronisierung", "breitband", "fiber", "glasfaser", "kabel"):
 		return "internet"
@@ -749,6 +728,25 @@ func ClassifyLogCategory(msg string) string {
 	default:
 		return "system"
 	}
+}
+
+func containsWord(s, word string) bool {
+	n := len(word)
+	for i := 0; i <= len(s)-n; i++ {
+		if s[i:i+n] != word {
+			continue
+		}
+		leftOK := i == 0 || !isWordChar(s[i-1])
+		rightOK := i+n == len(s) || !isWordChar(s[i+n])
+		if leftOK && rightOK {
+			return true
+		}
+	}
+	return false
+}
+
+func isWordChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
 
 func containsAny(s string, subs ...string) bool {

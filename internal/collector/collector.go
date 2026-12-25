@@ -3,8 +3,10 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,7 +60,7 @@ type EnrichedHost struct {
 	Band          string `json:"band"`
 	SpeedMbps     int    `json:"speed_mbps"`
 	SignalDBM     *int   `json:"signal_dbm"`
-	SignalPercent int    `json:"signal_percent"`
+	SignalPercent *int   `json:"signal_percent"`
 	Guest         bool   `json:"guest"`
 	VPN           bool   `json:"vpn"`
 	FirstSeen     int64  `json:"first_seen,omitempty"`
@@ -72,7 +74,7 @@ type StationSnapshot struct {
 	IP            string `json:"ip"`
 	Band          string `json:"band"`
 	SignalPercent int    `json:"signal_percent"`
-	SignalDBM     int    `json:"signal_dbm"`
+	SignalDBM     *int   `json:"signal_dbm"`
 	RXMbps        int    `json:"rx_mbps"`
 	TXMbps        int    `json:"tx_mbps"`
 }
@@ -159,10 +161,12 @@ type Collector struct {
 	hasPrevCnt bool
 	prevWAN    *WANSnapshot
 	prevHosts  map[string]EnrichedHost
-	dslProbed  bool
-	dslAvail   bool
-	ecoAvail   bool
-	ecoSkipped bool
+	dslProbed       bool
+	dslAvail        bool
+	ecoAvail        bool
+	ecoSkipped      bool
+	ecoConsecErrs   int
+	ecoBackoffUntil time.Time
 
 	wg sync.WaitGroup
 }
@@ -355,7 +359,11 @@ func (c *Collector) startAdaptiveFastTier(ctx context.Context) {
 					runNow()
 					resetTimer(c.fastInterval())
 				} else {
-					resetTimer(iv)
+					remaining := iv - time.Since(lastRun)
+					if remaining < 0 {
+						remaining = 0
+					}
+					resetTimer(remaining)
 				}
 			}
 		}
@@ -462,9 +470,13 @@ func (c *Collector) pollFast(ctx context.Context) (bool, error) {
 	var deltaRX, deltaTX int64
 	if err == nil {
 		c.mu.Lock()
-		if c.hasPrevCnt && cnt.BytesReceived >= c.prevRX && cnt.BytesSent >= c.prevTX {
-			deltaRX = cnt.BytesReceived - c.prevRX
-			deltaTX = cnt.BytesSent - c.prevTX
+		if c.hasPrevCnt {
+			if cnt.BytesReceived >= c.prevRX {
+				deltaRX = cnt.BytesReceived - c.prevRX
+			}
+			if cnt.BytesSent >= c.prevTX {
+				deltaTX = cnt.BytesSent - c.prevTX
+			}
 		}
 		c.prevRX = cnt.BytesReceived
 		c.prevTX = cnt.BytesSent
@@ -493,13 +505,17 @@ func (c *Collector) pollFast(ctx context.Context) (bool, error) {
 		return degraded, err
 	}
 
+	dsUnicast := sample.DownBPS - sample.MCBPS
+	if dsUnicast < 0 {
+		dsUnicast = 0
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"ts":       now,
 		"down_bps": sample.DownBPS,
 		"up_bps":   sample.UpBPS,
 		"mc_bps":   sample.MCBPS,
 		"qos": map[string][]int64{
-			"ds": {sample.PrioRealtimeBPS, sample.PrioHighBPS, sample.PrioDefaultBPS, sample.PrioLowBPS},
+			"ds": {dsUnicast, sample.MCBPS},
 			"us": {sample.PrioRealtimeBPS, sample.PrioHighBPS, sample.PrioDefaultBPS, sample.PrioLowBPS},
 		},
 	})
@@ -545,40 +561,59 @@ func (c *Collector) pollMedium(ctx context.Context) (bool, error) {
 		snap.PortMappings = []fritz.PortMapping{}
 	}
 
-	c.diffWAN(ctx, now, &snap)
+	c.diffWAN(ctx, now, &snap, &degraded)
 	if raw, err := json.Marshal(snap); err == nil {
-		_ = c.store.SaveSnapshot(ctx, "wan", raw, now)
+		if err := c.store.SaveSnapshot(ctx, "wan", raw, now); err != nil {
+			degraded = true
+			c.log.Warn("failed to save wan snapshot", "err", err)
+		}
 	}
 	c.publishSimple("wan", now)
 
 	// Optional DSL probing with graceful degradation on non-DSL routers.
+	// Only permanently disable DSL polling on explicit unsupported SOAP faults.
 	c.mu.RLock()
 	shouldPollDSL := !c.dslProbed || c.dslAvail
 	c.mu.RUnlock()
 	if shouldPollDSL {
 		dsl, err := c.client.GetDSLMetrics(ctx)
 		if err != nil {
-			c.mu.Lock()
-			if !c.dslProbed {
+			if isUnsupportedDSL(err) {
+				c.mu.Lock()
 				c.dslProbed = true
 				c.dslAvail = false
+				c.mu.Unlock()
 				c.log.Info("DSL service not available on this router; skipping future DSL polls")
+				raw, _ := json.Marshal(map[string]bool{"available": false})
+				if err := c.store.SaveSnapshot(ctx, "dsl", raw, now); err != nil {
+					degraded = true
+					c.log.Warn("failed to save dsl snapshot", "err", err)
+				}
 			} else {
 				degraded = true
+				c.log.Warn("transient DSL poll error; will re-probe", "err", err)
 			}
-			c.mu.Unlock()
-			raw, _ := json.Marshal(map[string]bool{"available": false})
-			_ = c.store.SaveSnapshot(ctx, "dsl", raw, now)
 		} else {
+			avail := dsl.Enabled || dsl.DownCurrKBPS > 0 || dsl.UpCurrKBPS > 0 || strings.EqualFold(dsl.Status, "Up")
 			c.mu.Lock()
 			c.dslProbed = true
-			c.dslAvail = dsl.Enabled || dsl.DownCurrKBPS > 0 || dsl.UpCurrKBPS > 0 || strings.EqualFold(dsl.Status, "Up")
-			avail := c.dslAvail
+			c.dslAvail = avail
 			c.mu.Unlock()
-			raw, _ := json.Marshal(map[string]bool{"available": avail})
-			_ = c.store.SaveSnapshot(ctx, "dsl", raw, now)
+			dslMeta := map[string]any{
+				"available": avail,
+			}
 			if avail {
-				_ = c.store.InsertDSLSample(ctx, store.DSLSample{
+				dslMeta["crc_up"] = dsl.ATUCCRCErrors
+				dslMeta["fec_up"] = dsl.ATUCFECErrors
+				dslMeta["hec_up"] = dsl.ATUCHECErrors
+			}
+			raw, _ := json.Marshal(dslMeta)
+			if err := c.store.SaveSnapshot(ctx, "dsl", raw, now); err != nil {
+				degraded = true
+				c.log.Warn("failed to save dsl snapshot", "err", err)
+			}
+			if avail {
+				if err := c.store.InsertDSLSample(ctx, store.DSLSample{
 					TS:           now,
 					DownCurrKBPS: dsl.DownCurrKBPS,
 					UpCurrKBPS:   dsl.UpCurrKBPS,
@@ -596,7 +631,10 @@ func (c *Collector) pollMedium(ctx context.Context) (bool, error) {
 					SESErrors:    dsl.SeverelyErrSecs,
 					HECErrors:    dsl.HECErrors,
 					Retrains:     dsl.LinkRetrains,
-				})
+				}); err != nil {
+					degraded = true
+					c.log.Warn("failed to insert dsl sample", "err", err)
+				}
 				c.publishSimple("dsl", now)
 			}
 		}
@@ -606,28 +644,51 @@ func (c *Collector) pollMedium(ctx context.Context) (bool, error) {
 	if c.ecoStat != nil {
 		c.mu.RLock()
 		skipped := c.ecoSkipped
+		backoffUntil := c.ecoBackoffUntil
 		c.mu.RUnlock()
-		if !skipped {
+		if !skipped && time.Now().After(backoffUntil) {
 			eco, err := c.ecoStat.FetchEcoStat(ctx)
 			if err != nil {
+				var blocked *fritz.BlockedError
 				c.mu.Lock()
 				c.ecoAvail = false
+				if errors.As(err, &blocked) {
+					wait := time.Duration(blocked.BlockTime) * time.Second
+					if wait < time.Minute {
+						wait = time.Minute
+					}
+					c.ecoBackoffUntil = time.Now().Add(wait)
+					c.log.Warn("ecoStat login blocked by FRITZ!Box; backing off", "backoff", wait)
+				} else if isEcoAuthOrUnsupported(err) {
+					c.ecoConsecErrs++
+					if c.ecoConsecErrs >= 3 {
+						c.ecoSkipped = true
+						c.log.Info("ecoStat disabled after repeated auth/unsupported failures", "err", err)
+					} else {
+						c.ecoBackoffUntil = time.Now().Add(2 * time.Minute)
+					}
+				}
 				c.mu.Unlock()
 				c.log.Debug("ecoStat unavailable", "err", err)
 			} else if eco != nil {
 				hasData := eco.CPUPct != nil || eco.CPUTempC != nil || eco.RAMStrict != nil
 				c.mu.Lock()
 				c.ecoAvail = hasData
+				c.ecoConsecErrs = 0
+				c.ecoBackoffUntil = time.Time{}
 				c.mu.Unlock()
 				if hasData {
-					_ = c.store.InsertBoxResourceSample(ctx, store.BoxResourceSample{
+					if err := c.store.InsertBoxResourceSample(ctx, store.BoxResourceSample{
 						TS:           now,
 						CPUPct:       eco.CPUPct,
 						CPUTempC:     eco.CPUTempC,
 						RAMStrictPct: eco.RAMStrict,
 						RAMCachePct:  eco.RAMCache,
 						RAMFreePct:   eco.RAMFree,
-					})
+					}); err != nil {
+						degraded = true
+						c.log.Warn("failed to insert box resource sample", "err", err)
+					}
 					c.publishSimple("resources", now)
 				}
 			}
@@ -637,7 +698,30 @@ func (c *Collector) pollMedium(ctx context.Context) (bool, error) {
 	return degraded, nil
 }
 
-func (c *Collector) diffWAN(ctx context.Context, now int64, curr *WANSnapshot) {
+func isUnsupportedDSL(err error) bool {
+	var fault *fritz.SOAPFaultError
+	if !errors.As(err, &fault) {
+		return false
+	}
+	return fault.HTTPStatus == 404 ||
+		fault.UPnPErrorCode == 401 ||
+		fault.UPnPErrorCode == 501 ||
+		fault.UPnPErrorCode == 602
+}
+
+func isEcoAuthOrUnsupported(err error) bool {
+	if errors.Is(err, fritz.ErrInvalidCredentials) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unauthorized") ||
+		strings.Contains(msg, "http 401") ||
+		strings.Contains(msg, "http 403") ||
+		strings.Contains(msg, "http 404") ||
+		strings.Contains(msg, "invalid session")
+}
+
+func (c *Collector) diffWAN(ctx context.Context, now int64, curr *WANSnapshot, degraded *bool) {
 	c.mu.Lock()
 	prev := c.prevWAN
 	copyCurr := *curr
@@ -659,12 +743,15 @@ func (c *Collector) diffWAN(ctx context.Context, now int64, curr *WANSnapshot) {
 	}
 	for _, ch := range checks {
 		if ch.oldV != ch.newV && (ch.oldV != "" || ch.newV != "") {
-			_ = c.store.InsertWANEvent(ctx, store.WANEvent{
+			if err := c.store.InsertWANEvent(ctx, store.WANEvent{
 				TS:        now,
 				EventType: ch.typ,
 				OldValue:  ch.oldV,
 				NewValue:  ch.newV,
-			})
+			}); err != nil {
+				*degraded = true
+				c.log.Warn("failed to insert wan event", "err", err)
+			}
 		}
 	}
 }
@@ -716,7 +803,10 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 		}
 	}
 	if len(wlanSamples) > 0 {
-		_ = c.store.InsertWLANSamples(ctx, wlanSamples)
+		if err := c.store.InsertWLANSamples(ctx, wlanSamples); err != nil {
+			degraded = true
+			c.log.Warn("failed to insert wlan samples", "err", err)
+		}
 	}
 
 	rawHosts, err := c.client.GetHostList(ctx)
@@ -771,8 +861,9 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 		}
 		if meta, ok := wlanByMAC[h.MACAddress]; ok {
 			eh.Band = meta.band
-			eh.SignalPercent = meta.signalPercent
 			if meta.signalPercent > 0 {
+				sig := meta.signalPercent
+				eh.SignalPercent = &sig
 				dbm := signalPercentToDBM(meta.signalPercent)
 				eh.SignalDBM = &dbm
 			}
@@ -825,31 +916,45 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 					ip = h.IP
 				}
 			}
+			var sigDBM *int
+			if st.SignalStrength > 0 {
+				d := signalPercentToDBM(st.SignalStrength)
+				sigDBM = &d
+			}
 			stations = append(stations, StationSnapshot{
 				MAC:           st.MACAddress,
 				Name:          name,
 				IP:            ip,
 				Band:          bandLabel,
 				SignalPercent: st.SignalStrength,
-				SignalDBM:     signalPercentToDBM(st.SignalStrength),
+				SignalDBM:     sigDBM,
 				RXMbps:        st.Speed,
 				TXMbps:        st.Speed,
 			})
 		}
 	}
 
-	if raw, err := json.Marshal(WLANSnapshot{Radios: radios, Stations: stations}); err == nil {
-		_ = c.store.SaveSnapshot(ctx, "wlan", raw, now)
+	if wlanErr == nil {
+		if raw, err := json.Marshal(WLANSnapshot{Radios: radios, Stations: stations}); err == nil {
+			if err := c.store.SaveSnapshot(ctx, "wlan", raw, now); err != nil {
+				degraded = true
+				c.log.Warn("failed to save wlan snapshot", "err", err)
+			}
+		}
 	}
 	if len(activeMACs) > 0 {
 		if err := c.store.UpsertClientLastSeen(ctx, activeMACs, now); err != nil {
-			c.log.Debug("failed to persist client_state", "err", err)
+			degraded = true
+			c.log.Warn("failed to persist client_state", "err", err)
 		}
 	}
 	if raw, err := json.Marshal(enriched); err == nil {
-		_ = c.store.SaveSnapshot(ctx, "hosts", raw, now)
+		if err := c.store.SaveSnapshot(ctx, "hosts", raw, now); err != nil {
+			degraded = true
+			c.log.Warn("failed to save hosts snapshot", "err", err)
+		}
 	}
-	_ = c.store.InsertClientPresenceSample(ctx, store.ClientPresenceSample{
+	if err := c.store.InsertClientPresenceSample(ctx, store.ClientPresenceSample{
 		TS:           now,
 		TotalHosts:   len(enriched),
 		ActiveHosts:  activeCount,
@@ -857,14 +962,20 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 		LANClients:   lanCount,
 		GuestClients: guestCount,
 		VPNClients:   vpnCount,
-	})
-	c.diffHosts(ctx, now, hostByMAC)
+	}); err != nil {
+		degraded = true
+		c.log.Warn("failed to insert client presence sample", "err", err)
+	}
+	c.diffHosts(ctx, now, hostByMAC, &degraded)
 
 	// Best-effort Mesh topology graph.
 	if mesh, err := c.client.GetMeshList(ctx); err == nil && mesh != nil {
 		topo := buildMeshTopology(mesh, wlanByMAC, hostByMAC)
 		if raw, err := json.Marshal(topo); err == nil {
-			_ = c.store.SaveSnapshot(ctx, "mesh", raw, now)
+			if err := c.store.SaveSnapshot(ctx, "mesh", raw, now); err != nil {
+				degraded = true
+				c.log.Warn("failed to save mesh snapshot", "err", err)
+			}
 		}
 	} else {
 		degraded = true
@@ -896,16 +1007,21 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 			ld.Domain = dhcp["NewDomainName"]
 		}
 		if raw, err := json.Marshal(ld); err == nil {
-			_ = c.store.SaveSnapshot(ctx, "lan_dhcp", raw, now)
+			if err := c.store.SaveSnapshot(ctx, "lan_dhcp", raw, now); err != nil {
+				degraded = true
+				c.log.Warn("failed to save lan_dhcp snapshot", "err", err)
+			}
 		}
 	}
 
 	c.publishSimple("clients", now)
-	c.publishSimple("wlan", now)
+	if wlanErr == nil {
+		c.publishSimple("wlan", now)
+	}
 	return degraded, nil
 }
 
-func (c *Collector) diffHosts(ctx context.Context, now int64, curr map[string]EnrichedHost) {
+func (c *Collector) diffHosts(ctx context.Context, now int64, curr map[string]EnrichedHost, degraded *bool) {
 	c.mu.Lock()
 	prev := c.prevHosts
 	c.prevHosts = curr
@@ -914,31 +1030,48 @@ func (c *Collector) diffHosts(ctx context.Context, now int64, curr map[string]En
 	if prev == nil {
 		return
 	}
+	insertEv := func(ev store.ClientEvent) {
+		if err := c.store.InsertClientEvent(ctx, ev); err != nil {
+			*degraded = true
+			c.log.Warn("failed to insert client event", "err", err)
+		}
+	}
 	for mac, ch := range curr {
 		ph, existed := prev[mac]
 		if !existed {
 			if ch.Active {
-				_ = c.store.InsertClientEvent(ctx, store.ClientEvent{
+				insertEv(store.ClientEvent{
 					TS: now, MAC: mac, Hostname: ch.Name, IP: ch.IP, EventType: "online", Interface: ch.Interface, Details: ch.Interface,
 				})
 			}
 			continue
 		}
 		if !ph.Active && ch.Active {
-			_ = c.store.InsertClientEvent(ctx, store.ClientEvent{
+			insertEv(store.ClientEvent{
 				TS: now, MAC: mac, Hostname: ch.Name, IP: ch.IP, EventType: "online", Interface: ch.Interface, Details: ch.Interface,
 			})
 		} else if ph.Active && !ch.Active {
-			_ = c.store.InsertClientEvent(ctx, store.ClientEvent{
+			insertEv(store.ClientEvent{
 				TS: now, MAC: mac, Hostname: ch.Name, IP: ph.IP, EventType: "offline", Interface: ph.Interface, Details: ph.Interface,
 			})
-		} else if ph.IP != ch.IP && ch.IP != "" {
-			_ = c.store.InsertClientEvent(ctx, store.ClientEvent{
-				TS: now, MAC: mac, Hostname: ch.Name, IP: ch.IP, EventType: "ip_change", Interface: ch.Interface, Details: fmt.Sprintf("%s -> %s", ph.IP, ch.IP),
+		} else if ch.Active && ph.IP != ch.IP && ch.IP != "" {
+			insertEv(store.ClientEvent{
+				TS: now, MAC: mac, Hostname: ch.Name, IP: ch.IP, EventType: "ip_change", Details: fmt.Sprintf("%s -> %s", ph.IP, ch.IP),
 			})
 		} else if ph.Interface != ch.Interface && ch.Active {
-			_ = c.store.InsertClientEvent(ctx, store.ClientEvent{
-				TS: now, MAC: mac, Hostname: ch.Name, IP: ch.IP, EventType: "iface_change", Interface: ch.Interface, Details: fmt.Sprintf("%s -> %s", ph.Interface, ch.Interface),
+			insertEv(store.ClientEvent{
+				TS: now, MAC: mac, Hostname: ch.Name, IP: ch.IP, EventType: "iface_change", Details: fmt.Sprintf("%s -> %s", ph.Interface, ch.Interface),
+			})
+		}
+	}
+	// Detect active hosts that vanished completely from hostlist.lua.
+	for mac, ph := range prev {
+		if !ph.Active {
+			continue
+		}
+		if _, stillPresent := curr[mac]; !stillPresent {
+			insertEv(store.ClientEvent{
+				TS: now, MAC: mac, Hostname: ph.Name, IP: ph.IP, EventType: "offline", Interface: ph.Interface, Details: ph.Interface,
 			})
 		}
 	}
@@ -953,10 +1086,14 @@ func (c *Collector) pollRare(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if raw, err := json.Marshal(devSnap); err == nil {
-		_ = c.store.SaveSnapshot(ctx, "device", raw, now)
+		if err := c.store.SaveSnapshot(ctx, "device", raw, now); err != nil {
+			degraded = true
+			c.log.Warn("failed to save device snapshot", "err", err)
+		}
 	}
 	if rawLog != "" {
-		parsed := fritz.ParseDeviceLog(rawLog)
+		loc := fritz.ResolveRouterLocation(devSnap.LocalTime)
+		parsed := fritz.ParseDeviceLogInLocation(rawLog, loc)
 		if len(parsed) > 0 {
 			inputs := make([]store.DeviceLogInput, 0, len(parsed))
 			for _, e := range parsed {
@@ -969,6 +1106,7 @@ func (c *Collector) pollRare(ctx context.Context) (bool, error) {
 			}
 			if _, err := c.store.UpsertDeviceLogs(ctx, inputs, now); err != nil {
 				degraded = true
+				c.log.Warn("failed to upsert device logs", "err", err)
 			} else {
 				c.publishSimple("logs", now)
 			}
@@ -976,23 +1114,40 @@ func (c *Collector) pollRare(ctx context.Context) (bool, error) {
 	}
 
 	tel := c.client.GetTelephony(ctx)
-	if raw, err := json.Marshal(tel); err == nil {
-		_ = c.store.SaveSnapshot(ctx, "telephony", raw, now)
+	if tel.Available {
+		if raw, err := json.Marshal(tel); err == nil {
+			if err := c.store.SaveSnapshot(ctx, "telephony", raw, now); err != nil {
+				degraded = true
+				c.log.Warn("failed to save telephony snapshot", "err", err)
+			}
+		}
+	} else if _, _, exists, _ := c.store.LoadSnapshot(ctx, "telephony"); !exists {
+		if raw, err := json.Marshal(tel); err == nil {
+			if err := c.store.SaveSnapshot(ctx, "telephony", raw, now); err != nil {
+				degraded = true
+				c.log.Warn("failed to save telephony snapshot", "err", err)
+			}
+		}
 	}
 
 	shDevices, shAvail, shErr := c.client.GetHomeautoDevices(ctx)
 	if shErr != nil {
+		degraded = true
 		c.log.Debug("smart home unavailable", "err", shErr)
-	}
-	shSnap := SmartHomeSnapshot{
-		Available: shAvail,
-		Devices:   shDevices,
-	}
-	if shSnap.Devices == nil {
-		shSnap.Devices = []fritz.HomeautoDevice{}
-	}
-	if raw, err := json.Marshal(shSnap); err == nil {
-		_ = c.store.SaveSnapshot(ctx, "smarthome", raw, now)
+	} else {
+		shSnap := SmartHomeSnapshot{
+			Available: shAvail,
+			Devices:   shDevices,
+		}
+		if shSnap.Devices == nil {
+			shSnap.Devices = []fritz.HomeautoDevice{}
+		}
+		if raw, err := json.Marshal(shSnap); err == nil {
+			if err := c.store.SaveSnapshot(ctx, "smarthome", raw, now); err != nil {
+				degraded = true
+				c.log.Warn("failed to save smarthome snapshot", "err", err)
+			}
+		}
 	}
 
 	c.publishSimple("device", now)
@@ -1034,11 +1189,11 @@ func signalPercentToDBM(pct int) int {
 func bandFromMeshInterface(iface fritz.MeshInterface) string {
 	low := strings.ToLower(iface.Name + " " + iface.Type)
 	switch {
-	case strings.Contains(low, "6g") || strings.Contains(low, "6 g"):
+	case strings.Contains(low, "6g") || strings.Contains(low, "6 g") || strings.Contains(low, ":6g:"):
 		return "6GHz"
-	case strings.Contains(low, "5g") || strings.Contains(low, "5 g"):
+	case strings.Contains(low, "5g") || strings.Contains(low, "5 g") || strings.Contains(low, ":5g:"):
 		return "5GHz"
-	case strings.Contains(low, "2.4") || strings.Contains(low, "24g"):
+	case strings.Contains(low, "2.4") || strings.Contains(low, "24g") || strings.Contains(low, "2g") || strings.Contains(low, ":2g:"):
 		return "2.4GHz"
 	}
 	if iface.CurrentChannel > 0 {
@@ -1140,20 +1295,22 @@ func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, host
 
 				band := ifaceBand
 				sig := 0
-				if m, ok := wlanUpper[strings.ToUpper(n1.DeviceMAC)]; ok {
-					if band == "" {
-						band = m.band
+				// Only enrich from the Mesh Master's WLAN station table when this is a
+				// Wi-Fi link directly connected to the Master, looking up strictly the
+				// non-master endpoint's MAC so a repeater's uplink signal never leaks
+				// onto its child links.
+				if linkType == "wifi" && (lnk.Node1UID == masterID || lnk.Node2UID == masterID) {
+					peerNode := n1
+					if lnk.Node1UID == masterID {
+						peerNode = n2
 					}
-					if m.signalPercent > sig {
-						sig = m.signalPercent
-					}
-				}
-				if m, ok := wlanUpper[strings.ToUpper(n2.DeviceMAC)]; ok {
-					if band == "" {
-						band = m.band
-					}
-					if m.signalPercent > sig {
-						sig = m.signalPercent
+					if m, ok := wlanUpper[strings.ToUpper(peerNode.DeviceMAC)]; ok {
+						if band == "" {
+							band = m.band
+						}
+						if m.signalPercent > sig {
+							sig = m.signalPercent
+						}
 					}
 				}
 				rxMbps := lnk.CurDataRateRX / 1000
@@ -1262,12 +1419,17 @@ func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, host
 }
 
 func parseInt64Safe(s string) int64 {
-	var v int64
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= '0' && c <= '9' {
-			v = v*10 + int64(c-'0')
-		}
+	trimmed := strings.TrimSpace(s)
+	end := 0
+	for end < len(trimmed) && trimmed[end] >= '0' && trimmed[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	v, err := strconv.ParseInt(trimmed[:end], 10, 64)
+	if err != nil {
+		return 0
 	}
 	return v
 }

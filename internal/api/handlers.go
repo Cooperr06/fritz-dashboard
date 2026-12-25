@@ -37,11 +37,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	historyOut := make([]map[string]any, 0, len(recentTraffic))
 	for _, sample := range recentTraffic {
-		qos := []int64{
-			sample.PrioRealtimeBPS,
-			sample.PrioHighBPS,
-			sample.PrioDefaultBPS,
-			sample.PrioLowBPS,
+		dsUnicast := sample.DownBPS - sample.MCBPS
+		if dsUnicast < 0 {
+			dsUnicast = 0
 		}
 		historyOut = append(historyOut, map[string]any{
 			"ts":       sample.TS,
@@ -49,8 +47,8 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			"up_bps":   sample.UpBPS,
 			"mc_bps":   sample.MCBPS,
 			"qos": map[string][]int64{
-				"ds": qos,
-				"us": qos,
+				"ds": {dsUnicast, sample.MCBPS},
+				"us": {sample.PrioRealtimeBPS, sample.PrioHighBPS, sample.PrioDefaultBPS, sample.PrioLowBPS},
 			},
 		})
 	}
@@ -63,31 +61,29 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"volume_24h_rx_bytes": rx24h,
 		"volume_24h_tx_bytes": tx24h,
 		"qos": map[string][]int64{
-			"ds": {0, 0, 0, 0},
+			"ds": {0, 0},
 			"us": {0, 0, 0, 0},
 		},
 		"history": historyOut,
 	}
 	if latestTraffic != nil {
-		qos := []int64{
-			latestTraffic.PrioRealtimeBPS,
-			latestTraffic.PrioHighBPS,
-			latestTraffic.PrioDefaultBPS,
-			latestTraffic.PrioLowBPS,
+		dsUnicast := latestTraffic.DownBPS - latestTraffic.MCBPS
+		if dsUnicast < 0 {
+			dsUnicast = 0
 		}
 		trafficObj["ts"] = latestTraffic.TS
 		trafficObj["down_bps"] = latestTraffic.DownBPS
 		trafficObj["up_bps"] = latestTraffic.UpBPS
 		trafficObj["mc_bps"] = latestTraffic.MCBPS
 		trafficObj["qos"] = map[string][]int64{
-			"ds": qos,
-			"us": qos,
+			"ds": {dsUnicast, latestTraffic.MCBPS},
+			"us": {latestTraffic.PrioRealtimeBPS, latestTraffic.PrioHighBPS, latestTraffic.PrioDefaultBPS, latestTraffic.PrioLowBPS},
 		}
 	}
 
 	var hosts []collector.EnrichedHost
 	s.loadJSONSnapshot(ctx, "hosts", &hosts)
-	var cTotal, cLAN, c24, c5, c6, cGuest, cVPN int
+	var cTotal, cLAN, c24, c5, c6, cWifiOther, cGuest, cVPN int
 	for _, h := range hosts {
 		if !h.Active {
 			continue
@@ -106,6 +102,8 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			c5++
 		case strings.Contains(h.Band, "2.4"):
 			c24++
+		case strings.EqualFold(h.Interface, "Wi-Fi"):
+			cWifiOther++
 		default:
 			cLAN++
 		}
@@ -131,8 +129,13 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	latestRes, _ := s.store.GetLatestResource(ctx)
+	ecoFresh := latestRes != nil && (now-latestRes.TS) <= 600
+	sysAvail := ecoFresh
+	if s.collector != nil {
+		sysAvail = s.collector.EcoStatAvailable() && ecoFresh
+	}
 	sysObj := map[string]any{
-		"available":   latestRes != nil,
+		"available":   sysAvail,
 		"cpu_percent": nil,
 		"ram_percent": nil,
 		"temp_c":      nil,
@@ -190,13 +193,14 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		},
 		"traffic": trafficObj,
 		"clients": map[string]int{
-			"total":   cTotal,
-			"lan":     cLAN,
-			"wifi_24": c24,
-			"wifi_5":  c5,
-			"wifi_6":  c6,
-			"guest":   cGuest,
-			"vpn":     cVPN,
+			"total":      cTotal,
+			"lan":        cLAN,
+			"wifi_24":    c24,
+			"wifi_5":     c5,
+			"wifi_6":     c6,
+			"wifi_other": cWifiOther,
+			"guest":      cGuest,
+			"vpn":        cVPN,
 		},
 		"dsl":                dslObj,
 		"system":             sysObj,
@@ -232,9 +236,12 @@ func (s *Server) handleInternet(w http.ResponseWriter, r *http.Request) {
 	if daily == nil {
 		daily = []store.DailyVolume{}
 	}
-	wanHistory, _ := s.store.GetRecentWANEvents(ctx, 50)
-	if wanHistory == nil {
-		wanHistory = []store.WANEvent{}
+	allWANHistory, _ := s.store.GetRecentWANEvents(ctx, 50)
+	wanHistory := make([]store.WANEvent, 0, len(allWANHistory))
+	for _, ev := range allWANHistory {
+		if ev.TS >= from {
+			wanHistory = append(wanHistory, ev)
+		}
 	}
 
 	var wan collector.WANSnapshot
@@ -288,7 +295,10 @@ func (s *Server) handleDSL(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().Unix()
 
 	var dslMeta struct {
-		Available bool `json:"available"`
+		Available bool  `json:"available"`
+		CRCUp     int64 `json:"crc_up"`
+		FECUp     int64 `json:"fec_up"`
+		HECUp     int64 `json:"hec_up"`
 	}
 	avail := s.loadJSONSnapshot(ctx, "dsl", &dslMeta) && dslMeta.Available
 	if s.collector != nil && s.collector.DSLAvailable() {
@@ -315,11 +325,11 @@ func (s *Server) handleDSL(w http.ResponseWriter, r *http.Request) {
 		"attenuation_down_db": float64(0),
 		"attenuation_up_db":   float64(0),
 		"crc_down":            int64(0),
-		"crc_up":              int64(0),
+		"crc_up":              dslMeta.CRCUp,
 		"fec_down":            int64(0),
-		"fec_up":              int64(0),
+		"fec_up":              dslMeta.FECUp,
 		"hec_down":            int64(0),
-		"hec_up":              int64(0),
+		"hec_up":              dslMeta.HECUp,
 		"es_down":             int64(0),
 		"ses_down":            int64(0),
 		"retrains":            int64(0),
@@ -751,6 +761,9 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 	meshObj := map[string]any{
 		"in_mesh":  false,
 		"node_id":  "",
+		"name":     "",
+		"ip":       "",
+		"role":     "",
 		"depth":    0,
 		"parent":   nil,
 		"link":     nil,
@@ -759,6 +772,9 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 	if meshNode != nil {
 		meshObj["in_mesh"] = true
 		meshObj["node_id"] = meshNode.ID
+		meshObj["name"] = meshNode.Name
+		meshObj["ip"] = meshNode.IP
+		meshObj["role"] = meshNode.Role
 		meshObj["depth"] = meshNode.Depth
 		children := make([]map[string]any, 0)
 		for _, lnk := range topo.Links {
@@ -769,6 +785,7 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 						"name": pNode.Name,
 						"mac":  pNode.MAC,
 						"ip":   pNode.IP,
+						"role": pNode.Role,
 					}
 				}
 				meshObj["link"] = map[string]any{

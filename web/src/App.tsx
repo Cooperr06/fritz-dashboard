@@ -1,18 +1,34 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { api, setUnauthorizedHandler } from './api/client';
 import { useEventStream } from './api/useEventStream';
 import type { AuthUser, TimeRange } from './types/api';
 import { useTheme } from './utils/theme';
 import { AppShell } from './components/AppShell';
 import type { RoutePath } from './components/AppShell';
+import { PageSkeleton } from './components/StateBlocks';
 import { LoginView } from './pages/LoginView';
-import { OverviewPage } from './pages/OverviewPage';
-import { InternetDslPage } from './pages/InternetDslPage';
-import { NetworkMeshPage } from './pages/NetworkMeshPage';
-import { WifiPage } from './pages/WifiPage';
-import { SystemLogsPage } from './pages/SystemLogsPage';
-import { TelephonySmartHomePage } from './pages/TelephonySmartHomePage';
-import { DeviceDetailPage } from './pages/DeviceDetailPage';
+
+const OverviewPage = lazy(() =>
+  import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })),
+);
+const InternetDslPage = lazy(() =>
+  import('./pages/InternetDslPage').then((m) => ({ default: m.InternetDslPage })),
+);
+const NetworkMeshPage = lazy(() =>
+  import('./pages/NetworkMeshPage').then((m) => ({ default: m.NetworkMeshPage })),
+);
+const WifiPage = lazy(() =>
+  import('./pages/WifiPage').then((m) => ({ default: m.WifiPage })),
+);
+const SystemLogsPage = lazy(() =>
+  import('./pages/SystemLogsPage').then((m) => ({ default: m.SystemLogsPage })),
+);
+const TelephonySmartHomePage = lazy(() =>
+  import('./pages/TelephonySmartHomePage').then((m) => ({ default: m.TelephonySmartHomePage })),
+);
+const DeviceDetailPage = lazy(() =>
+  import('./pages/DeviceDetailPage').then((m) => ({ default: m.DeviceDetailPage })),
+);
 
 const DEVICE_ROUTE_PREFIX = '/network/device/';
 
@@ -140,10 +156,11 @@ export function App() {
 
   // Fetch lightweight device badge on authenticated mount when starting on non-overview route
   useEffect(() => {
-    if (!user || (route.navPath === '/' && !route.deviceMac) || deviceBadge) return;
+    if (!user || (route.navPath === '/' && !route.deviceMac)) return;
+    if (deviceBadge && (deviceBadge.model || deviceBadge.fritzOs)) return;
     const controller = new AbortController();
     api
-      .overview(controller.signal)
+      .overview(controller.signal, true)
       .then((res) => {
         if (!controller.signal.aborted) {
           setDeviceBadge({
@@ -157,7 +174,7 @@ export function App() {
         // Ignore badge preload errors; active view handles its own error state.
       });
     return () => controller.abort();
-  }, [user, route.navPath, route.deviceMac, deviceBadge]);
+  }, [user, route.navPath, route.deviceMac, deviceBadge, stream.revisions.device]);
 
   if (!authChecked) {
     return (
@@ -201,50 +218,53 @@ export function App() {
       deviceBadge={deviceBadge}
       pageTitleOverride={route.deviceMac ? 'Device Details' : undefined}
     >
-      {route.deviceMac ? (
-        <DeviceDetailPage
-          mac={route.deviceMac}
-          revisions={stream.revisions}
-          onBack={() => navigate('/network')}
-          onOpenDevice={openDevice}
-          onOpenInternet={() => navigate('/internet')}
-        />
-      ) : route.navPath === '/' ? (
-        <OverviewPage
-          theme={theme}
-          latestTraffic={stream.latestTraffic}
-          trafficHistory={stream.trafficHistory}
-          revisions={stream.revisions}
-          onNavigate={navigate}
-          onDeviceInfo={handleDeviceInfo}
-        />
-      ) : route.navPath === '/internet' ? (
-        <InternetDslPage
-          range={range}
-          theme={theme}
-          revisions={stream.revisions}
-          onNavigate={navigate}
-        />
-      ) : route.navPath === '/network' ? (
-        <NetworkMeshPage
-          range={range}
-          theme={theme}
-          revisions={stream.revisions}
-          onOpenDevice={openDevice}
-          onNavigate={navigate}
-        />
-      ) : route.navPath === '/wifi' ? (
-        <WifiPage
-          range={range}
-          theme={theme}
-          revisions={stream.revisions}
-          onOpenDevice={openDevice}
-        />
-      ) : route.navPath === '/system' ? (
-        <SystemLogsPage range={range} theme={theme} revisions={stream.revisions} />
-      ) : (
-        <TelephonySmartHomePage revisions={stream.revisions} />
-      )}
+      <Suspense fallback={<PageSkeleton cards={4} charts={2} />}>
+        {route.deviceMac ? (
+          <DeviceDetailPage
+            mac={route.deviceMac}
+            revisions={stream.revisions}
+            onBack={() => navigate('/network')}
+            onOpenDevice={openDevice}
+            onOpenInternet={() => navigate('/internet')}
+            onOpenSystem={() => navigate('/system')}
+          />
+        ) : route.navPath === '/' ? (
+          <OverviewPage
+            theme={theme}
+            latestTraffic={stream.latestTraffic}
+            trafficHistory={stream.trafficHistory}
+            revisions={stream.revisions}
+            onNavigate={navigate}
+            onDeviceInfo={handleDeviceInfo}
+          />
+        ) : route.navPath === '/internet' ? (
+          <InternetDslPage
+            range={range}
+            theme={theme}
+            revisions={stream.revisions}
+            onNavigate={navigate}
+          />
+        ) : route.navPath === '/network' ? (
+          <NetworkMeshPage
+            range={range}
+            theme={theme}
+            revisions={stream.revisions}
+            onOpenDevice={openDevice}
+            onNavigate={navigate}
+          />
+        ) : route.navPath === '/wifi' ? (
+          <WifiPage
+            range={range}
+            theme={theme}
+            revisions={stream.revisions}
+            onOpenDevice={openDevice}
+          />
+        ) : route.navPath === '/system' ? (
+          <SystemLogsPage range={range} theme={theme} revisions={stream.revisions} />
+        ) : (
+          <TelephonySmartHomePage revisions={stream.revisions} />
+        )}
+      </Suspense>
     </AppShell>
   );
 }

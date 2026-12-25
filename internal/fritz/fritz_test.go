@@ -430,12 +430,55 @@ func TestEcoStatReuseReauthAndClose(t *testing.T) {
 	if logins.Load() != 2 {
 		t.Fatalf("expected 2 logins (initial + 403 re-auth), got %d", logins.Load())
 	}
+	if logouts.Load() != 1 {
+		t.Fatalf("expected 1 best-effort logout of old SID before re-auth, got %d", logouts.Load())
+	}
 
 	if err := eco.Close(context.Background()); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
-	if logouts.Load() != 1 {
-		t.Fatalf("expected 1 logout on Close, got %d", logouts.Load())
+	if logouts.Load() != 2 {
+		t.Fatalf("expected 2 total logouts (old SID + Close), got %d", logouts.Load())
+	}
+}
+
+func TestEcoStatLogsOutNewSIDOnRetryFailure(t *testing.T) {
+	var logins atomic.Int32
+	var logouts atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/login_sid.lua" {
+			if r.URL.Query().Get("logout") == "1" {
+				logouts.Add(1)
+				_, _ = w.Write([]byte(`<SessionInfo><SID>0000000000000000</SID></SessionInfo>`))
+				return
+			}
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(`<SessionInfo><SID>0000000000000000</SID><Challenge>12345678</Challenge><BlockTime>0</BlockTime></SessionInfo>`))
+				return
+			}
+			n := logins.Add(1)
+			fmt.Fprintf(w, `<SessionInfo><SID>sid-%d</SID><BlockTime>0</BlockTime></SessionInfo>`, n)
+			return
+		}
+		if r.URL.Path == "/data.lua" {
+			// Always return HTML login redirect (invalid SID).
+			_, _ = w.Write([]byte(`<html><body>Login</body></html>`))
+		}
+	}))
+	defer srv.Close()
+
+	wui := NewWebUIClient(srv.URL, "", true, 5*time.Second)
+	eco := NewEcoStatClient(wui, "collector", "secret")
+
+	if _, err := eco.FetchEcoStat(context.Background()); err == nil {
+		t.Fatalf("expected error on persistent invalid SID")
+	}
+	if logins.Load() != 2 {
+		t.Fatalf("expected 2 logins, got %d", logins.Load())
+	}
+	if logouts.Load() != 2 {
+		t.Fatalf("expected both old and new SIDs logged out, got %d logouts", logouts.Load())
 	}
 }
 
@@ -592,5 +635,139 @@ func TestParseDeviceLog(t *testing.T) {
 		if entries[i].Category != w {
 			t.Fatalf("entry %d category = %q, want %q (msg=%q)", i, entries[i].Category, w, entries[i].Message)
 		}
+	}
+
+	cases := map[string]string{
+		"Settings updated automatically.":                                      "system",
+		"Configuration changed locally by user.":                               "system",
+		"Anmeldung der Internetrufnummer 03000001 war nicht erfolgreich.":      "telephony",
+		"Anmeldung beim VoIP-Anbieter fehlgeschlagen.":                         "telephony",
+		"WLAN-Anmeldung am Repeater fehlgeschlagen (5-GHz-Band).":              "wifi",
+		"Anmeldung an der FRITZ!Box Benutzeroberfläche von IP-Adresse.":        "system",
+		"Incoming call answered.":                                              "telephony",
+	}
+	for msg, wantCat := range cases {
+		if got := ClassifyLogCategory(msg); got != wantCat {
+			t.Fatalf("ClassifyLogCategory(%q) = %q, want %q", msg, got, wantCat)
+		}
+	}
+}
+
+func TestAdditionalSecurityAndParserFixes(t *testing.T) {
+	// M6: PBKDF2 iteration cap.
+	if _, err := computePBKDF2Response("2$2000000$01020304$1$05060708", "pw"); err == nil {
+		t.Fatalf("expected error for excessive PBKDF2 iterations")
+	}
+
+	// M6: WebUI cross-host redirect blocked.
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("evil"))
+	}))
+	defer evil.Close()
+	evilURL, _ := url.Parse(evil.URL)
+	evilCrossHost := "http://localhost:" + evilURL.Port() + "/steal"
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evilCrossHost, http.StatusFound)
+	}))
+	defer redir.Close()
+	wui := NewWebUIClient(redir.URL, "", true, 5*time.Second)
+	if _, err := wui.VerifyLogin(context.Background(), "u", "p"); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected WebUI redirect blocked with ErrSSRFBlocked, got %v", err)
+	}
+
+	// M6: TR-064 HTTP downgrade blocked.
+	policy := newFetchPolicy("fritz.box", "https", 49443, 49000, "https://fritz.box")
+	if err := policy.validate(&url.URL{Scheme: "http", Host: "fritz.box:80", Path: "/x"}); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected HTTP downgrade blocked, got %v", err)
+	}
+
+	// M8: Homeauto INVALID fields must remain nil.
+	inv := ParseHomeautoDevice(map[string]string{
+		"NewAIN":                  "00000 0000098",
+		"NewMultimeterIsEnabled":  "ENABLED",
+		"NewMultimeterPower":      "INVALID",
+		"NewMultimeterEnergy":     "INVALID",
+		"NewTemperatureIsEnabled": "ENABLED",
+		"NewTemperatureCelsius":   "INVALID",
+	})
+	if inv.PowerW != nil || inv.EnergyKWh != nil || inv.TempC != nil {
+		t.Fatalf("expected nil for INVALID Homeauto fields, got %+v", inv)
+	}
+
+	// M9: singleByteUTF8Reader with small buffer must drain pending bytes before EOF.
+	r := &singleByteUTF8Reader{r: strings.NewReader("\xe4\xf6\xfc"), win1252: false}
+	var out []byte
+	buf := make([]byte, 1)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			out = append(out, buf[:n]...)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("unexpected read err: %v", err)
+		}
+	}
+	if string(out) != "äöü" {
+		t.Fatalf("singleByteUTF8Reader got %q, want %q", string(out), "äöü")
+	}
+
+	// Digest: prefer SHA-256 over MD5, include cnonce on -SESS without qop.
+	ch, ok := selectDigestChallenge([]string{
+		`Digest realm="R", nonce="n1", algorithm=MD5`,
+		`Digest realm="R", nonce="n2", algorithm=SHA-256-sess`,
+	})
+	if !ok || !strings.EqualFold(ch.Algorithm, "SHA-256-sess") {
+		t.Fatalf("expected SHA-256-sess selected, got %+v ok=%v", ch, ok)
+	}
+	dc := newDigestClient(http.DefaultClient, "u", "p")
+	hdr, err := dc.buildAuthHeaderLocked(http.MethodPost, "/upnp/control/deviceinfo", ch)
+	if err != nil || !strings.Contains(hdr, `cnonce="`) {
+		t.Fatalf("expected cnonce in -SESS header without qop, got %q err=%v", hdr, err)
+	}
+
+	// H8: APType=guest & no phantom 6GHz.
+	if got := normalizeWLANBand(3, "", ""); got != "" {
+		t.Fatalf("expected empty band when idx=3 has no band/channel, got %q", got)
+	}
+	srvWLAN := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sa := r.Header.Get("SOAPAction")
+		switch {
+		case strings.Contains(sa, "WLANConfiguration:1#GetInfo"):
+			_, _ = w.Write([]byte(soapOK("GetInfo", map[string]string{"NewEnable": "1", "NewSSID": "GuestNet", "NewChannel": "6"})))
+		case strings.Contains(sa, "WLANConfiguration:1#X_AVM-DE_GetWLANExtInfo"):
+			_, _ = w.Write([]byte(soapOK("X_AVM-DE_GetWLANExtInfo", map[string]string{"NewX_AVM-DE_APType": "guest"})))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(soapFaultXML(401, "Invalid Action")))
+		}
+	}))
+	defer srvWLAN.Close()
+	wh, wp := hostAndPort(t, srvWLAN.URL)
+	wc := NewClient(NewTR064Client(wh, wp, "u", "p", "", true, 5*time.Second), NewIGDClient(wh, wp, 5*time.Second))
+	radios, err := wc.GetWLANRadios(context.Background())
+	if err != nil || len(radios) != 1 || !radios[0].IsGuest {
+		t.Fatalf("expected 1 guest radio, got radios=%+v err=%v", radios, err)
+	}
+
+	// H8: all radios failing with transient non-404 error returns error.
+	srvErr := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srvErr.Close()
+	eh, ep := hostAndPort(t, srvErr.URL)
+	ec := NewClient(NewTR064Client(eh, ep, "u", "p", "", true, 5*time.Second), NewIGDClient(eh, ep, 5*time.Second))
+	if _, err := ec.GetWLANRadios(context.Background()); err == nil {
+		t.Fatalf("expected error when all WLAN probes fail with 500")
+	}
+
+	// M4: ResolveRouterLocation parses offset when TZ unset.
+	t.Setenv("TZ", "")
+	loc := ResolveRouterLocation("2026-12-24T12:00:00+01:00")
+	_, off := time.Date(2026, 12, 24, 12, 0, 0, 0, loc).Zone()
+	if off != 3600 {
+		t.Fatalf("ResolveRouterLocation offset = %d, want 3600", off)
 	}
 }

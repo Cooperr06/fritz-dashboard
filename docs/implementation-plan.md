@@ -26,6 +26,7 @@ Once the blueprint specifications (`docs/architecture.md`, `docs/fritzbox-api-sp
 
 ```text
 fritz-dashboard/
+├── .dockerignore
 ├── .env.example
 ├── .github/
 │   └── workflows/
@@ -34,6 +35,7 @@ fritz-dashboard/
 ├── AGENTS.md
 ├── Dockerfile
 ├── LICENSE
+├── NOTICE
 ├── README.md
 ├── docker-compose.yml
 ├── go.mod
@@ -64,12 +66,14 @@ fritz-dashboard/
     ├── package-lock.json
     ├── tsconfig.json
     ├── vite.config.ts
+    ├── public/
+    │   └── theme-init.js   # CSP-safe dark/light bootstrap script
     └── src/
-        ├── api/        # Typed fetch client + SSE hook
-        ├── components/ # Sidebar, TopBar, charts, cards, tables, Mesh SVG
-        ├── pages/      # LoginView + 6 dashboard views
-        ├── types/      # TypeScript interfaces matching docs/ui-spec.md
-        └── utils/      # Formatters (rates, bytes, durations, dates), theme storage
+        ├── api/            # Typed fetch client + SSE hook
+        ├── components/     # Sidebar, TopBar, charts, cards, tables, Mesh SVG
+        ├── pages/          # LoginView, DeviceDetailPage.tsx, and 6 dashboard views
+        ├── types/          # TypeScript interfaces matching docs/ui-spec.md
+        └── utils/          # Formatters (rates, bytes, durations, dates), theme storage
 ```
 
 ---
@@ -128,7 +132,7 @@ Ensure automated unit/integration tests explicitly cover:
 - **Homeauto fault `713`:** handled gracefully as an empty/unavailable Smart Home state without crashing or poisoning collector health.
 - **Read-only SOAP allowlist:** any mutating or unlisted SOAP service/action is rejected **before** dispatching an HTTP request.
 - **SQLite storage:** WAL mode enabled, `5m` and `1h` traffic rollups computed accurately, event log deduplication across repeated polls (surviving simulated router restarts), retention pruning deletes expired rows, and session creation/expiry/deletion works properly.
-- **Auth middleware & API contract:** unauthenticated requests to every protected endpoint (all `/api/*` except `/api/healthz`, `/api/auth/login`, `/api/auth/me`) return `401` with zero telemetry; `GET /api/healthz` returns `200 {"status":"ok"}`.
+- **Auth middleware & API contract:** unauthenticated requests to every protected endpoint (all `/api/*` except `/api/healthz`, `/api/auth/login`, `/api/auth/me`, and idempotent `/api/auth/logout`) return `401` with zero telemetry; `GET /api/healthz` returns `200 {"status":"ok"}`.
 
 ### 4. Production Docker Build & Read-Only Non-Root Smoke Test
 
@@ -187,17 +191,22 @@ Also review `git status` and `git diff --cached` to confirm `.env`, `*.db`, `dat
 
 ### 6. GitHub Actions CI & GHCR Release
 
-Create `.github/workflows/ci.yml` with two jobs:
+Create `.github/workflows/ci.yml` with all GitHub Actions pinned to verified commit SHAs and three jobs:
 
 1. **`test` job (`ubuntu-24.04`):**
    - Check out repository.
    - Set up **Node 26** (`npm ci && npx tsc --noEmit && npm run build` inside `web/`).
-   - Copy `web/dist/*` into `internal/web/dist/`.
+   - Copy `web/dist/*` into `internal/web/dist/` while preserving `.gitkeep`.
    - Set up **Go 1.27**.
    - Run `go vet ./...` and `go test -race -v ./...`.
-2. **`image` job (`ubuntu-24.04-arm`, depends on `test`):**
-   - Runs on pushes to `main` (and optional version tags).
-   - Uses Docker Buildx to build and push `linux/arm64` (optionally multi-arch with `linux/amd64` via QEMU or matrix) to `ghcr.io/<owner>/fritz-dashboard:latest` and `ghcr.io/<owner>/fritz-dashboard:<sha>`.
+2. **`container-smoke` job (`ubuntu-24.04`, depends on `test`, runs on both `pull_request` and `push`):**
+   - Build `fritz-dashboard:ci-smoke` locally with Docker Buildx and GitHub Actions cache (`load: true`, `push: false`).
+   - Run with `--read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp`, writable `/data` volume, and `TZ=Europe/Berlin`.
+   - Verify `-healthcheck`, `GET /api/healthz` (`200`), unauthenticated `401` on `/api/overview` and `/api/network/device?mac=...`, `GET /` (`200` + `Content-Security-Policy` header), `GET /theme-init.js` (`200`), and clean `docker stop -t 5` shutdown (`ExitCode == 0`).
+   - Always remove the smoke container and temporary data directory.
+3. **`image` job (`Build & Push Image (multi-arch)`, `ubuntu-24.04`, depends on `test` and `container-smoke`):**
+   - Runs on pushes to `main` (and version tags `v*`).
+   - Uses QEMU + Docker Buildx to build and push multi-arch **`linux/arm64,linux/amd64`** images to `ghcr.io/${{ github.repository }}` (`latest`, `<sha>`, and semver tags) with GHA layer caching.
    - Attaches standard OCI image labels (`org.opencontainers.image.source`, `revision`, `version`, `licenses`, `title`, `description`).
    - Authenticates to GHCR with `GITHUB_TOKEN` (`permissions: contents: read, packages: write`).
 

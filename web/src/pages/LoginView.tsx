@@ -36,13 +36,15 @@ export function LoginView({ theme, onToggleTheme, onSuccess }: LoginViewProps) {
   const [error, setError] = useState<FormError | null>(null);
   const [lockoutSeconds, setLockoutSeconds] = useState(0);
 
+  const isLocked = lockoutSeconds > 0;
+
   useEffect(() => {
-    if (lockoutSeconds <= 0) return;
+    if (!isLocked) return;
     const timer = window.setInterval(() => {
       setLockoutSeconds((prev) => (prev > 1 ? prev - 1 : 0));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [lockoutSeconds]);
+  }, [isLocked]);
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();

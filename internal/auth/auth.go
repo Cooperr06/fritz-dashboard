@@ -85,9 +85,11 @@ func (m *Manager) shouldSecureCookie(r *http.Request) bool {
 		if r.TLS != nil {
 			return true
 		}
-		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-			first := strings.TrimSpace(strings.Split(proto, ",")[0])
-			return strings.EqualFold(first, "https")
+		if IsTrustedProxy(r.RemoteAddr, m.cfg.TrustedProxies) {
+			if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
+				first := strings.TrimSpace(strings.Split(proto, ",")[0])
+				return strings.EqualFold(first, "https")
+			}
 		}
 		return false
 	}
@@ -152,8 +154,8 @@ func (m *Manager) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := ClientIP(r)
-	if ok, retryAfter := m.limiter.Allow(ip); !ok {
+	ip := ClientIP(r, m.cfg.TrustedProxies)
+	if ok, retryAfter := m.limiter.Check(ip); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		writeJSONError(w, http.StatusTooManyRequests, "too many login attempts; please wait", "blocked", retryAfter)
 		return
@@ -168,6 +170,7 @@ func (m *Manager) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, fritz.ErrInvalidCredentials) {
+			m.limiter.RecordFailure(ip)
 			writeJSONError(w, http.StatusUnauthorized, "invalid username or password", "invalid_credentials", 0)
 			return
 		}
@@ -221,7 +224,11 @@ func (m *Manager) HandleLogin(w http.ResponseWriter, r *http.Request) {
 // HandleMe processes GET /api/auth/me.
 func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
 	sess, err := m.authenticateRequest(r)
-	if err != nil || sess == nil {
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "session store error", "internal_error", 0)
+		return
+	}
+	if sess == nil {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "unauthorized", 0)
 		return
 	}
@@ -232,7 +239,7 @@ func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// HandleLogout processes POST /api/auth/logout.
+// HandleLogout processes POST /api/auth/logout idempotently with or without a valid cookie.
 func (m *Manager) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(CookieName); err == nil && c.Value != "" {
 		_ = m.store.DeleteSession(r.Context(), m.hashToken(c.Value))
@@ -241,17 +248,43 @@ func (m *Manager) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// RequireAuth middleware rejects unauthenticated requests with 401 JSON.
+// RequireAuth middleware rejects unauthenticated requests with 401 JSON
+// and returns 500 JSON on session store failures.
 func (m *Manager) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, err := m.authenticateRequest(r)
-		if err != nil || sess == nil {
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "session store error", "internal_error", 0)
+			return
+		}
+		if sess == nil {
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "unauthorized", 0)
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxKey{}, sess)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// ValidateSession checks whether rawToken still maps to an active, unexpired
+// session without extending last_seen. Intended for SSE heartbeat re-validation.
+func (m *Manager) ValidateSession(ctx context.Context, rawToken string) bool {
+	if rawToken == "" {
+		return false
+	}
+	tokenHash := m.hashToken(rawToken)
+	sess, err := m.store.GetSession(ctx, tokenHash)
+	if err != nil || sess == nil {
+		return false
+	}
+	now := time.Now().Unix()
+	maxExpires := sess.CreatedAt + int64(m.cfg.SessionMaxTTL.Seconds())
+	idleExpires := sess.LastSeen + int64(m.cfg.SessionIdleTTL.Seconds())
+	if now >= sess.ExpiresAt || now >= maxExpires || now >= idleExpires {
+		_ = m.store.DeleteSession(ctx, tokenHash)
+		return false
+	}
+	return true
 }
 
 func (m *Manager) authenticateRequest(r *http.Request) (*SessionInfo, error) {
@@ -267,12 +300,14 @@ func (m *Manager) authenticateRequest(r *http.Request) (*SessionInfo, error) {
 
 	now := time.Now().Unix()
 	maxExpires := sess.CreatedAt + int64(m.cfg.SessionMaxTTL.Seconds())
-	if now >= sess.ExpiresAt || now >= maxExpires {
+	idleExpires := sess.LastSeen + int64(m.cfg.SessionIdleTTL.Seconds())
+	if now >= sess.ExpiresAt || now >= maxExpires || now >= idleExpires {
 		_ = m.store.DeleteSession(r.Context(), tokenHash)
 		return nil, nil
 	}
 
-	if now-sess.LastSeen >= int64(touchInterval.Seconds()) {
+	background := r.Header.Get("X-Fritz-Background-Refresh") == "1"
+	if !background && now-sess.LastSeen >= int64(touchInterval.Seconds()) {
 		newExpires := now + int64(m.cfg.SessionIdleTTL.Seconds())
 		if newExpires > maxExpires {
 			newExpires = maxExpires

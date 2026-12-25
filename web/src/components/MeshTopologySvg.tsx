@@ -46,10 +46,19 @@ function isMasterRole(role: string): boolean {
   return lower.includes('master') || lower.includes('gateway');
 }
 
+function isWifiToken(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  return (
+    lower.includes('wi-fi') ||
+    lower.includes('wifi') ||
+    lower.includes('wlan') ||
+    lower.includes('802.11')
+  );
+}
+
 function isWifiLink(link?: MeshLink): boolean {
   if (!link) return false;
-  const lower = link.type.toLowerCase();
-  return lower.includes('wifi') || lower.includes('wlan') || lower.includes('wireless');
+  return isWifiToken(link.type) || link.type.toLowerCase().includes('wireless');
 }
 
 function shortLabel(name: string, max = 16): string {
@@ -97,8 +106,7 @@ export function MeshTopologySvg({
       })),
     ];
     const derivedLinks: MeshLink[] = activeHosts.map((h) => {
-      const iface = h.interface.toLowerCase();
-      const wifi = iface.includes('wi') || iface.includes('wlan');
+      const wifi = isWifiToken(`${h.interface} ${h.band}`);
       return {
         source: masterId,
         target: `host-${h.mac || h.ip || h.name}`,
@@ -390,16 +398,46 @@ export function MeshTopologySvg({
     return layout.nodeMap.get(pid)?.name ?? null;
   }, [inspected, layout.parentMap, layout.nodeMap]);
 
-  const handleNodeClick = (pos: PositionedNode) => {
-    if (pos.node.mac && onOpenDevice) {
-      onOpenDevice(pos.node.mac);
-      return;
-    }
+  const openNodeDetails = (pos: PositionedNode) => {
     if (pos.isMaster && onOpenSystem) {
       onOpenSystem();
       return;
     }
+    if (pos.node.mac && onOpenDevice) {
+      onOpenDevice(pos.node.mac);
+    }
+  };
+
+  const canOpenNode = (pos: PositionedNode): boolean =>
+    Boolean((pos.isMaster && onOpenSystem) || (!pos.isMaster && pos.node.mac && onOpenDevice));
+
+  const handleNodeClick = (pos: PositionedNode) => {
+    const isCoarse =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+
+    if (isCoarse && selectedId !== pos.node.id) {
+      setSelectedId(pos.node.id);
+      return;
+    }
+
+    if (canOpenNode(pos)) {
+      openNodeDetails(pos);
+      return;
+    }
+
     setSelectedId((prev) => (prev === pos.node.id ? null : pos.node.id));
+  };
+
+  const totalReachableNodes =
+    layout.positioned.length + layout.hiddenGroups.reduce((a, g) => a + g.count, 0);
+
+  const expandParent = (parentId: string) => {
+    setExpandedParents((prev) => ({
+      ...prev,
+      [parentId]: true,
+    }));
   };
 
   if (graph.nodes.length === 0) {
@@ -431,15 +469,16 @@ export function MeshTopologySvg({
           ) : null}
         </div>
         <span className="tabular-nums">
-          {layout.positioned.length} connected nodes · Hover for link details · Click to open device
+          {totalReachableNodes} connected node{totalReachableNodes === 1 ? '' : 's'} · Hover for link details · Click to open device
         </span>
       </div>
 
       <div className="overflow-x-auto px-3 pb-4">
         <svg
+          width={layout.width}
+          height={layout.height}
           viewBox={`0 0 ${layout.width} ${layout.height}`}
-          className="mx-auto block w-full min-w-[680px]"
-          style={{ maxHeight: Math.min(620, Math.max(360, layout.height + 20)) }}
+          className="mx-auto block"
           role="img"
           aria-label="Network mesh topology diagram"
         >
@@ -513,10 +552,21 @@ export function MeshTopologySvg({
               <g
                 key={pos.node.id}
                 transform={`translate(${pos.x}, ${pos.y})`}
+                role="button"
+                tabIndex={0}
+                aria-label={`${pos.node.name || pos.node.ip || 'Device'} (${subtitle})`}
                 onMouseEnter={() => setHoveredId(pos.node.id)}
                 onMouseLeave={() => setHoveredId(null)}
+                onFocus={() => setHoveredId(pos.node.id)}
+                onBlur={() => setHoveredId(null)}
                 onClick={() => handleNodeClick(pos)}
-                className="cursor-pointer transition-opacity duration-150"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleNodeClick(pos);
+                  }
+                }}
+                className="cursor-pointer transition-opacity duration-150 focus-visible:outline-2 focus-visible:outline-cyan-500"
                 opacity={dimmed ? 0.35 : 1}
               >
                 <rect
@@ -553,13 +603,17 @@ export function MeshTopologySvg({
             <g
               key={`group-${group.parentId}`}
               transform={`translate(${group.x}, ${group.y})`}
-              onClick={() =>
-                setExpandedParents((prev) => ({
-                  ...prev,
-                  [group.parentId]: true,
-                }))
-              }
-              className="cursor-pointer"
+              role="button"
+              tabIndex={0}
+              aria-label={`Show ${group.count} more connected clients`}
+              onClick={() => expandParent(group.parentId)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  expandParent(group.parentId);
+                }
+              }}
+              className="cursor-pointer focus-visible:outline-2 focus-visible:outline-cyan-500"
             >
               <rect
                 x={-50}
@@ -642,10 +696,15 @@ export function MeshTopologySvg({
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {(inspected.node.mac && onOpenDevice) || (inspected.isMaster && onOpenSystem) ? (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-600 dark:text-cyan-400">
-                Click for details <ArrowRight className="h-3 w-3" />
-              </span>
+            {canOpenNode(inspected) ? (
+              <button
+                type="button"
+                onClick={() => openNodeDetails(inspected)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+              >
+                {inspected.isMaster ? 'System overview' : 'Open details'}
+                <ArrowRight className="h-3 w-3" />
+              </button>
             ) : null}
             {selectedId ? (
               <button

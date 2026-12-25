@@ -27,7 +27,7 @@ func (s *Store) ComputeRollups(ctx context.Context, now int64) error {
 	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT OR REPLACE INTO traffic_rollups_5m (
+		INSERT OR IGNORE INTO traffic_rollups_5m (
 			bucket_ts, sample_count,
 			down_bps_avg, down_bps_max,
 			up_bps_avg, up_bps_max,
@@ -50,7 +50,8 @@ func (s *Store) ComputeRollups(ctx context.Context, now int64) error {
 			SUM(bytes_received_delta),
 			SUM(bytes_sent_delta)
 		FROM traffic_samples
-		WHERE ts < ?
+		WHERE ts >= COALESCE((SELECT MAX(bucket_ts) + 300 FROM traffic_rollups_5m), 0)
+		  AND ts < ?
 		GROUP BY bucket_ts
 	`, completed5m)
 	if err != nil {
@@ -58,7 +59,7 @@ func (s *Store) ComputeRollups(ctx context.Context, now int64) error {
 	}
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT OR REPLACE INTO traffic_rollups_1h (
+		INSERT OR IGNORE INTO traffic_rollups_1h (
 			bucket_ts, sample_count,
 			down_bps_avg, down_bps_max,
 			up_bps_avg, up_bps_max,
@@ -81,7 +82,8 @@ func (s *Store) ComputeRollups(ctx context.Context, now int64) error {
 			SUM(bytes_received_delta),
 			SUM(bytes_sent_delta)
 		FROM traffic_rollups_5m
-		WHERE bucket_ts < ?
+		WHERE bucket_ts >= COALESCE((SELECT MAX(bucket_ts) + 3600 FROM traffic_rollups_1h), 0)
+		  AND bucket_ts < ?
 		GROUP BY hour_ts
 	`, completed1h)
 	if err != nil {

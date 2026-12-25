@@ -23,6 +23,7 @@ import (
 const (
 	zeroSID           = "0000000000000000"
 	maxWebUIBodyBytes = 2 << 20 // 2 MiB
+	maxPBKDF2Iter     = 1_000_000
 )
 
 // ErrInvalidCredentials indicates the FRITZ!Box rejected the username/password.
@@ -85,11 +86,33 @@ func NewWebUIClient(baseURL string, tlsFingerprint string, skipVerify bool, time
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     60 * time.Second,
 	}
+	trimmedBase := strings.TrimRight(baseURL, "/")
+	baseParsed, _ := url.Parse(trimmedBase)
+	expectedHost := ""
+	if baseParsed != nil {
+		expectedHost = baseParsed.Hostname()
+	}
 	return &WebUIClient{
-		baseURL: strings.TrimRight(baseURL, "/"),
+		baseURL: trimmedBase,
 		httpClient: &http.Client{
 			Transport: tr,
 			Timeout:   timeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= maxRedirects {
+					return fmt.Errorf("%w: too many redirects", ErrSSRFBlocked)
+				}
+				if req.URL == nil || (expectedHost != "" && !strings.EqualFold(req.URL.Hostname(), expectedHost)) {
+					return fmt.Errorf("%w: WebUI redirect to foreign host blocked", ErrSSRFBlocked)
+				}
+				scheme := strings.ToLower(req.URL.Scheme)
+				if scheme != "http" && scheme != "https" {
+					return fmt.Errorf("%w: WebUI redirect disallowed scheme %q", ErrSSRFBlocked, req.URL.Scheme)
+				}
+				if req.URL.User != nil {
+					return fmt.Errorf("%w: userinfo not permitted in redirect", ErrSSRFBlocked)
+				}
+				return nil
+			},
 		},
 	}
 }
@@ -220,7 +243,7 @@ func computePBKDF2Response(challenge, password string) (string, error) {
 		return "", fmt.Errorf("fritz: malformed v2 challenge %q", challenge)
 	}
 	iter1, err := strconv.Atoi(parts[1])
-	if err != nil || iter1 <= 0 {
+	if err != nil || iter1 <= 0 || iter1 > maxPBKDF2Iter {
 		return "", fmt.Errorf("fritz: invalid iter1 in v2 challenge")
 	}
 	salt1, err := hex.DecodeString(parts[2])
@@ -228,7 +251,7 @@ func computePBKDF2Response(challenge, password string) (string, error) {
 		return "", fmt.Errorf("fritz: invalid salt1 hex in v2 challenge: %w", err)
 	}
 	iter2, err := strconv.Atoi(parts[3])
-	if err != nil || iter2 <= 0 {
+	if err != nil || iter2 <= 0 || iter2 > maxPBKDF2Iter {
 		return "", fmt.Errorf("fritz: invalid iter2 in v2 challenge")
 	}
 	salt2, err := hex.DecodeString(parts[4])
@@ -309,10 +332,17 @@ func (e *EcoStatClient) FetchEcoStat(ctx context.Context) (*EcoStatSample, error
 		return nil, err
 	}
 	if status == http.StatusForbidden || status == http.StatusUnauthorized || looksLikeInvalidSID(body) {
+		oldSID := e.sid
+		e.sid = ""
+		if oldSID != "" {
+			logoutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = e.webUI.logout(logoutCtx, oldSID)
+			cancel()
+		}
+
 		// Re-authenticate once with a fresh SID.
 		info, err := e.webUI.login(ctx, e.user, e.pass)
 		if err != nil {
-			e.sid = ""
 			return nil, err
 		}
 		e.sid = info.SID
@@ -320,8 +350,21 @@ func (e *EcoStatClient) FetchEcoStat(ctx context.Context) (*EcoStatSample, error
 		if err != nil {
 			return nil, err
 		}
-		if status == http.StatusForbidden || status == http.StatusUnauthorized {
-			return nil, fmt.Errorf("fritz: ecoStat unauthorized (HTTP %d)", status)
+		if status == http.StatusForbidden || status == http.StatusUnauthorized || looksLikeInvalidSID(body) || status < 200 || status >= 300 {
+			newSID := e.sid
+			e.sid = ""
+			if newSID != "" {
+				logoutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = e.webUI.logout(logoutCtx, newSID)
+				cancel()
+			}
+			if status == http.StatusForbidden || status == http.StatusUnauthorized {
+				return nil, fmt.Errorf("fritz: ecoStat unauthorized (HTTP %d)", status)
+			}
+			if status < 200 || status >= 300 {
+				return nil, fmt.Errorf("fritz: ecoStat returned HTTP %d", status)
+			}
+			return nil, errors.New("fritz: ecoStat invalid session after re-authentication")
 		}
 	}
 	if status < 200 || status >= 300 {

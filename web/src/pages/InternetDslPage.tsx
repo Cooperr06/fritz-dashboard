@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -49,10 +49,10 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
   const [dslError, setDslError] = useState<string | null>(null);
 
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, background = false) => {
       const [inetResult, dslResult] = await Promise.allSettled([
-        api.internet(range, signal),
-        api.dsl(range, signal),
+        api.internet(range, signal, background),
+        api.dsl(range, signal, background),
       ]);
       if (signal?.aborted) return;
 
@@ -83,11 +83,26 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
     [range],
   );
 
+  const revSum = revisions.wan + revisions.dsl;
+  const prevRevRef = useRef<number | null>(null);
+
   useEffect(() => {
+    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
+    prevRevRef.current = revSum;
+
     const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load, revisions.wan, revisions.dsl]);
+    if (!isSseReload) {
+      void load(controller.signal, false);
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(() => {
+      void load(controller.signal, true);
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [load, revSum]);
 
   const throughputOption = useMemo<EChartsCoreOption>(() => {
     const tokens = chartThemeTokens(theme);

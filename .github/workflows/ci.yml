@@ -19,10 +19,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js 26
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
           cache: npm
@@ -42,7 +42,7 @@ jobs:
           cp -r web/dist/* internal/web/dist/
 
       - name: Set up Go 1.27
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27'
           cache: true
@@ -53,23 +53,120 @@ jobs:
       - name: Run Go tests with race detector
         run: go test -race -v ./...
 
-  image:
-    name: Build & Push Image (linux/arm64)
-    runs-on: ubuntu-24.04-arm
+  container-smoke:
+    name: Container Smoke Test
+    runs-on: ubuntu-24.04
     needs: test
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build smoke test image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          tags: fritz-dashboard:ci-smoke
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start hardened container and verify endpoints
+        run: |
+          set -euo pipefail
+          TMPDATA="$(mktemp -d)"
+          echo "TMPDATA=$TMPDATA" >> "$GITHUB_ENV"
+          chmod 0777 "$TMPDATA"
+
+          docker run -d --name fritz-smoke \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp \
+            -v "$TMPDATA:/data" \
+            -p 127.0.0.1:18080:8080 \
+            -e TZ=Europe/Berlin \
+            -e FRITZ_HOST=127.0.0.1 \
+            -e FRITZ_COLLECTOR_USER=test \
+            -e FRITZ_COLLECTOR_PASS=test \
+            -e SESSION_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+            fritz-dashboard:ci-smoke
+
+          # Wait briefly for the server to become ready.
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18080/api/healthz >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$i" -eq 20 ]; then
+              echo "Container failed to become ready in time" >&2
+              docker logs fritz-smoke >&2 || true
+              exit 1
+            fi
+            sleep 0.5
+          done
+
+          # 1. Built-in healthcheck binary flag exits 0.
+          docker exec fritz-smoke /fritz-dashboard -healthcheck
+
+          # 2. GET /api/healthz returns 200 with "ok".
+          health_body="$(curl -fsS -w '\n%{http_code}' http://127.0.0.1:18080/api/healthz)"
+          health_code="$(printf '%s\n' "$health_body" | tail -n1)"
+          test "$health_code" = "200"
+          printf '%s\n' "$health_body" | grep -q '"ok"'
+
+          # 3. GET /api/overview returns 401 when unauthenticated.
+          overview_code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/overview)"
+          test "$overview_code" = "401"
+
+          # 4. GET /api/network/device?mac=... returns 401 when unauthenticated.
+          device_code="$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/api/network/device?mac=02:00:00:00:00:10')"
+          test "$device_code" = "401"
+
+          # 5. GET / returns 200 and includes Content-Security-Policy header.
+          root_headers="$(curl -sS -D - -o /dev/null http://127.0.0.1:18080/)"
+          printf '%s\n' "$root_headers" | head -n1 | grep -q ' 200'
+          printf '%s\n' "$root_headers" | grep -iq '^content-security-policy:'
+
+          # 6. GET /theme-init.js returns 200.
+          theme_code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/theme-init.js)"
+          test "$theme_code" = "200"
+
+          # 7. Graceful shutdown within 5s (verifies Hub.Close() does not hang).
+          docker stop -t 5 fritz-smoke
+          exit_code="$(docker inspect -f '{{.State.ExitCode}}' fritz-smoke)"
+          test "$exit_code" = "0"
+
+      - name: Clean up smoke container and temporary data
+        if: always()
+        run: |
+          docker rm -f fritz-smoke >/dev/null 2>&1 || true
+          if [ -n "${TMPDATA:-}" ]; then
+            rm -rf "$TMPDATA"
+          fi
+
+  image:
+    name: Build & Push Image (multi-arch)
+    runs-on: ubuntu-24.04
+    needs: [test, container-smoke]
     if: github.event_name == 'push'
     permissions:
       contents: read
       packages: write
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -77,7 +174,7 @@ jobs:
 
       - name: Extract Docker metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
@@ -91,10 +188,10 @@ jobs:
             org.opencontainers.image.licenses=AGPL-3.0-only
 
       - name: Build and push container image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/arm64
+          platforms: linux/arm64,linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

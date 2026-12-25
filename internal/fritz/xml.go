@@ -2,6 +2,7 @@ package fritz
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -51,6 +52,9 @@ func (s *singleByteUTF8Reader) Read(p []byte) (int, error) {
 	if len(s.pending) > 0 {
 		n := copy(p, s.pending)
 		s.pending = s.pending[n:]
+		if len(s.pending) == 0 {
+			s.pending = s.pending[:0]
+		}
 		return n, nil
 	}
 
@@ -90,7 +94,16 @@ func (s *singleByteUTF8Reader) Read(p []byte) (int, error) {
 	if written == 0 && len(s.pending) > 0 {
 		copied := copy(p, s.pending)
 		s.pending = s.pending[copied:]
+		if len(s.pending) == 0 {
+			s.pending = s.pending[:0]
+		}
+		if len(s.pending) > 0 {
+			return copied, nil
+		}
 		return copied, err
+	}
+	if len(s.pending) > 0 && errors.Is(err, io.EOF) {
+		return written, nil
 	}
 	return written, err
 }

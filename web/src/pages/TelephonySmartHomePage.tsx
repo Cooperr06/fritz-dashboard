@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Home,
   Phone,
@@ -45,10 +45,10 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
   const [loading, setLoading] = useState(true);
   const [callFilter, setCallFilter] = useState<CallFilter>('all');
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async (signal?: AbortSignal, background = false) => {
     const [telResult, shResult] = await Promise.allSettled([
-      api.telephony(signal),
-      api.smarthome(signal),
+      api.telephony(signal, background),
+      api.smarthome(signal, background),
     ]);
     if (signal?.aborted) return;
 
@@ -77,11 +77,26 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
     setLoading(false);
   }, []);
 
+  const revSum = revisions.device;
+  const prevRevRef = useRef<number | null>(null);
+
   useEffect(() => {
+    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
+    prevRevRef.current = revSum;
+
     const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load, revisions.device]);
+    if (!isSseReload) {
+      void load(controller.signal, false);
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(() => {
+      void load(controller.signal, true);
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [load, revSum]);
 
   const filteredCalls = useMemo(() => {
     const list = telephony?.calls ?? [];
@@ -161,13 +176,13 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                   <EmptyState compact title="No DECT handsets paired" />
                 ) : (
                   <ul className="divide-y divide-slate-200 text-xs dark:divide-slate-800">
-                    {telephony.dect_handsets.map((hs) => {
+                    {telephony.dect_handsets.map((hs, idx) => {
                       const ok =
                         hs.status.toLowerCase().includes('connect') ||
                         hs.status.toLowerCase() === 'ok';
                       return (
                         <li
-                          key={hs.id}
+                          key={`${hs.id}-${hs.name}-${idx}`}
                           className="flex items-center justify-between gap-2 px-5 py-3"
                         >
                           <div className="min-w-0">
@@ -268,11 +283,11 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                      {filteredCalls.map((call) => {
+                      {filteredCalls.map((call, idx) => {
                         const kind = normalizeCallType(call.type);
                         return (
                           <tr
-                            key={call.id}
+                            key={`${call.id}-${call.ts}-${idx}`}
                             className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
                           >
                             <td className="px-5 py-2.5">

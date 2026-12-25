@@ -91,9 +91,24 @@ interface EChartProps {
   height?: number | string;
 }
 
+function optionSignature(opt: EChartsCoreOption): string {
+  const series = Array.isArray((opt as { series?: unknown }).series)
+    ? ((opt as { series: Array<{ name?: unknown; type?: unknown }> }).series)
+    : [];
+  const seriesSig = series
+    .map((s) => `${String(s?.name ?? '')}:${String(s?.type ?? '')}`)
+    .join('\u0000');
+  const tooltipBg = String(
+    ((opt as { tooltip?: { backgroundColor?: unknown } }).tooltip?.backgroundColor) ?? '',
+  );
+  return `${series.length}|${seriesSig}|${tooltipBg}`;
+}
+
 export function EChart({ option, className = '', height = 260 }: EChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<EChartsType | null>(null);
+  const hasRenderedRef = useRef(false);
+  const prevSignatureRef = useRef('');
 
   useEffect(() => {
     const el = containerRef.current;
@@ -101,6 +116,8 @@ export function EChart({ option, className = '', height = 260 }: EChartProps) {
 
     const chart = echarts.init(el, undefined, { renderer: 'canvas' });
     instanceRef.current = chart;
+    hasRenderedRef.current = false;
+    prevSignatureRef.current = '';
 
     let rafId: number | null = null;
     const resizeObserver = new ResizeObserver(() => {
@@ -120,6 +137,8 @@ export function EChart({ option, className = '', height = 260 }: EChartProps) {
         instanceRef.current.dispose();
       }
       instanceRef.current = null;
+      hasRenderedRef.current = false;
+      prevSignatureRef.current = '';
     };
   }, []);
 
@@ -127,7 +146,15 @@ export function EChart({ option, className = '', height = 260 }: EChartProps) {
     const chart = instanceRef.current;
     if (!chart || chart.isDisposed()) return;
     try {
-      chart.setOption(option, { notMerge: true, lazyUpdate: true });
+      const sig = optionSignature(option);
+      const shouldReset = !hasRenderedRef.current || prevSignatureRef.current !== sig;
+      if (shouldReset) {
+        chart.setOption(option, { notMerge: true, lazyUpdate: true });
+        hasRenderedRef.current = true;
+        prevSignatureRef.current = sig;
+      } else {
+        chart.setOption(option, { notMerge: false, replaceMerge: ['series'], lazyUpdate: true });
+      }
     } catch {
       // Guard against transient malformed series updates without crashing the view.
     }

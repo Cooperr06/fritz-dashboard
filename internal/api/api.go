@@ -40,14 +40,14 @@ func NewServer(st *store.Store, col *collector.Collector, hub *collector.Hub, au
 
 	root := http.NewServeMux()
 
-	// Public API endpoints (ONLY these three).
+	// Public API endpoints (logout is idempotent and clears cookie even without a valid session).
 	root.HandleFunc("GET /api/healthz", s.handleHealthz)
 	root.HandleFunc("POST /api/auth/login", s.auth.HandleLogin)
+	root.HandleFunc("POST /api/auth/logout", s.auth.HandleLogout)
 	root.HandleFunc("GET /api/auth/me", s.auth.HandleMe)
 
 	// Strictly authenticated API routes.
 	protected := http.NewServeMux()
-	protected.HandleFunc("POST /api/auth/logout", s.auth.HandleLogout)
 	protected.HandleFunc("GET /api/overview", s.handleOverview)
 	protected.HandleFunc("GET /api/internet", s.handleInternet)
 	protected.HandleFunc("GET /api/dsl", s.handleDSL)
@@ -81,6 +81,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			if r.URL.Path == "/api/stream" {
 				h.Set("Cache-Control", "no-cache")

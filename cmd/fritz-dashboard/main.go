@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"fritz-dashboard/internal/api"
 	"fritz-dashboard/internal/auth"
@@ -62,6 +63,7 @@ func main() {
 		cfg.FritzTLSInsecureSkipVerify,
 		15*time.Second,
 	)
+	tr064.SetFetchPolicy(cfg.FritzIGDPort, cfg.FritzWebUIURL)
 	igd := fritz.NewIGDClient(cfg.FritzHost, cfg.FritzIGDPort, 10*time.Second)
 	fritzClient := fritz.NewClient(tr064, igd)
 	webUI := fritz.NewWebUIClient(cfg.FritzWebUIURL, cfg.FritzTLSFingerprint, cfg.FritzTLSInsecureSkipVerify, 10*time.Second)
@@ -87,6 +89,7 @@ func main() {
 		Addr:              cfg.ListenAddr,
 		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		// No short WriteTimeout so long-lived SSE streams stay open.
 	}
@@ -107,11 +110,13 @@ func main() {
 		close(errCh)
 	}()
 
+	var listenErr error
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown signal received")
 	case err := <-errCh:
 		if err != nil {
+			listenErr = err
 			logger.Error("http server error", "err", err)
 		}
 	}
@@ -130,16 +135,22 @@ func main() {
 		}
 	}
 
-	// 3. Drain active HTTP connections / SSE streams.
+	// 3. Close SSE hub so long-lived streams exit immediately before HTTP drain.
+	hub.Close()
+
+	// 4. Drain active HTTP connections / SSE streams.
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http server shutdown error", "err", err)
 	}
 
-	// 4. Close SQLite database cleanly.
+	// 5. Close SQLite database cleanly.
 	if err := st.Close(); err != nil {
 		logger.Warn("sqlite close error", "err", err)
 	}
 	logger.Info("shutdown complete")
+	if listenErr != nil {
+		os.Exit(1)
+	}
 }
 
 func runHealthcheck() int {
@@ -147,12 +158,21 @@ func runHealthcheck() int {
 	if addr == "" {
 		addr = ":8080"
 	}
-	_, port, err := net.SplitHostPort(addr)
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil || port == "" {
 		port = "8080"
+		host = ""
+	}
+	probeHost := "127.0.0.1"
+	if host != "" && host != "0.0.0.0" && host != "::" {
+		if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+			probeHost = "[" + host + "]"
+		} else {
+			probeHost = host
+		}
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:" + port + "/api/healthz")
+	resp, err := client.Get("http://" + probeHost + ":" + port + "/api/healthz")
 	if err != nil {
 		return 1
 	}

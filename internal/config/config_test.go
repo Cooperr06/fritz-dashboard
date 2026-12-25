@@ -2,6 +2,7 @@ package config
 
 import (
 	"log/slog"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -121,15 +122,20 @@ func TestLoadValidationErrors(t *testing.T) {
 		"bad tr064 port":        {"FRITZ_TR064_PORT": "70000"},
 		"bad igd port":          {"FRITZ_IGD_PORT": "0"},
 		"bad webui url scheme":  {"FRITZ_WEBUI_URL": "ftp://fritz.box"},
-		"bad fingerprint len":   {"FRITZ_TLS_FINGERPRINT": "abcd"},
-		"bad fingerprint hex":   {"FRITZ_TLS_FINGERPRINT": strings.Repeat("z", 64)},
-		"idle exceeds max ttl":  {"SESSION_IDLE_TTL": "48h", "SESSION_MAX_TTL": "24h"},
-		"bad cookie secure":     {"COOKIE_SECURE": "maybe"},
-		"zero poll interval":      {"POLL_FAST_INTERVAL": "0s"},
+		"bad fingerprint len":    {"FRITZ_TLS_FINGERPRINT": "abcd"},
+		"bad fingerprint hex":    {"FRITZ_TLS_FINGERPRINT": strings.Repeat("z", 64)},
+		"short session secret":   {"SESSION_SECRET": "too-short-secret"},
+		"placeholder secret":     {"SESSION_SECRET": "Change-Me-0123456789abcdef0123456789abcdef"},
+		"bad trusted proxy ip":   {"TRUSTED_PROXIES": "not-an-ip"},
+		"bad trusted proxy cidr": {"TRUSTED_PROXIES": "192.0.2.0/99"},
+		"idle exceeds max ttl":   {"SESSION_IDLE_TTL": "48h", "SESSION_MAX_TTL": "24h"},
+		"bad cookie secure":      {"COOKIE_SECURE": "maybe"},
+		"zero poll interval":     {"POLL_FAST_INTERVAL": "0s"},
 		"zero idle poll interval": {"POLL_FAST_IDLE_INTERVAL": "0s"},
-		"negative retention":    {"RETENTION_LOG_DAYS": "-1"},
-		"bad log level":         {"LOG_LEVEL": "trace"},
-		"bad bool":              {"FRITZ_ENABLE_WEBUI_METRICS": "nope"},
+		"idle less than fast":    {"POLL_FAST_INTERVAL": "20s", "POLL_FAST_IDLE_INTERVAL": "10s"},
+		"negative retention":     {"RETENTION_LOG_DAYS": "-1"},
+		"bad log level":          {"LOG_LEVEL": "trace"},
+		"bad bool":               {"FRITZ_ENABLE_WEBUI_METRICS": "nope"},
 	}
 
 	for name, overrides := range cases {
@@ -142,5 +148,44 @@ func TestLoadValidationErrors(t *testing.T) {
 				t.Fatalf("expected error for %s", name)
 			}
 		})
+	}
+}
+
+func TestTrustedProxiesAndHostSanitization(t *testing.T) {
+	env := baseEnv()
+	env["TRUSTED_PROXIES"] = "127.0.0.1, ::1, 198.51.100.0/24"
+	env["FRITZ_HOST"] = "router.local:49443"
+	cfg, err := LoadFrom(mapLookup(env))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.FritzHost != "router.local" {
+		t.Fatalf("FritzHost = %q, want router.local", cfg.FritzHost)
+	}
+	if cfg.FritzWebUIURL != "http://router.local" {
+		t.Fatalf("FritzWebUIURL = %q, want http://router.local", cfg.FritzWebUIURL)
+	}
+	want := []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.1/32"),
+		netip.MustParsePrefix("::1/128"),
+		netip.MustParsePrefix("198.51.100.0/24"),
+	}
+	if len(cfg.TrustedProxies) != len(want) {
+		t.Fatalf("TrustedProxies = %v, want %v", cfg.TrustedProxies, want)
+	}
+	for i := range want {
+		if cfg.TrustedProxies[i] != want[i] {
+			t.Fatalf("TrustedProxies[%d] = %v, want %v", i, cfg.TrustedProxies[i], want[i])
+		}
+	}
+
+	if got := formatHostForURL("2001:db8::1"); got != "[2001:db8::1]" {
+		t.Fatalf("formatHostForURL IPv6 = %q", got)
+	}
+	if got := formatHostForURL("router.local:443"); got != "router.local:443" {
+		t.Fatalf("formatHostForURL host:port = %q (must not bracket non-IPv6)", got)
+	}
+	if got := formatHostForURL("192.0.2.1"); got != "192.0.2.1" {
+		t.Fatalf("formatHostForURL IPv4 = %q", got)
 	}
 }

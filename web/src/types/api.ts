@@ -67,6 +67,7 @@ export interface OverviewResponse {
     wifi_24: number;
     wifi_5: number;
     wifi_6: number;
+    wifi_other?: number;
     guest: number;
     vpn: number;
   };
@@ -294,7 +295,7 @@ export interface WifiStation {
   ip: string;
   band: string;
   signal_percent: number;
-  signal_dbm: number;
+  signal_dbm: number | null;
   rx_mbps: number;
   tx_mbps: number;
 }
@@ -424,6 +425,7 @@ export interface DeviceMeshPeer {
   name: string;
   mac: string;
   ip: string;
+  role?: string;
 }
 
 export interface DeviceMeshChild extends DeviceMeshPeer {
@@ -449,6 +451,9 @@ export interface DeviceDetailResponse {
   mesh: {
     in_mesh: boolean;
     node_id: string;
+    name?: string;
+    ip?: string;
+    role?: string;
     depth: number;
     parent: DeviceMeshPeer | null;
     link: DeviceMeshLinkInfo | null;

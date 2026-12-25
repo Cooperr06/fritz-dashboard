@@ -104,6 +104,9 @@ func (d *digestClient) do(req *http.Request, body []byte) (*http.Response, error
 }
 
 func selectDigestChallenge(headers []string) (*digestChallenge, bool) {
+	var best *digestChallenge
+	bestRank := -1
+
 	for _, h := range headers {
 		trimmed := strings.TrimSpace(h)
 		if len(trimmed) < 7 || !strings.EqualFold(trimmed[:7], "digest ") {
@@ -124,9 +127,34 @@ func selectDigestChallenge(headers []string) (*digestChallenge, bool) {
 		if ch.Nonce == "" {
 			continue
 		}
-		return ch, true
+		rank := digestAlgorithmRank(ch.Algorithm)
+		if rank < 0 {
+			continue
+		}
+		if rank > bestRank {
+			best = ch
+			bestRank = rank
+		}
 	}
-	return nil, false
+	if best == nil {
+		return nil, false
+	}
+	return best, true
+}
+
+func digestAlgorithmRank(alg string) int {
+	switch strings.ToUpper(strings.TrimSpace(alg)) {
+	case "SHA-256-SESS":
+		return 3
+	case "SHA-256":
+		return 2
+	case "MD5-SESS":
+		return 1
+	case "MD5":
+		return 0
+	default:
+		return -1
+	}
 }
 
 func pickQop(raw string) string {
@@ -256,6 +284,8 @@ func (d *digestClient) buildAuthHeaderLocked(method, uri string, ch *digestChall
 				fmt.Sprintf(`nc=%s`, nc),
 				fmt.Sprintf(`cnonce="%s"`, cnonce),
 			)
+		} else if strings.HasSuffix(algUpper, "-SESS") {
+			parts = append(parts, fmt.Sprintf(`cnonce="%s"`, cnonce))
 		}
 		if ch.Opaque != "" {
 			parts = append(parts, fmt.Sprintf(`opaque="%s"`, escapeQuoted(ch.Opaque)))

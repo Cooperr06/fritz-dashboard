@@ -4,7 +4,7 @@ package store
 const MaxSeriesPoints = 480
 
 // Downsample reduces items to at most maxPoints by uniform index bucketing,
-// preserving the first and last points whenever len(items) > maxPoints.
+// combining each slice of consecutive items via combine.
 func Downsample[T any](items []T, maxPoints int, combine func(bucket []T) T) []T {
 	if maxPoints <= 0 || len(items) <= maxPoints {
 		return items

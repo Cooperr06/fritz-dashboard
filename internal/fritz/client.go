@@ -2,9 +2,13 @@ package fritz
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -18,7 +22,6 @@ const (
 	svcHosts        = "urn:dslforum-org:service:Hosts:1"
 	svcLANEthernet  = "urn:dslforum-org:service:LANEthernetInterfaceConfig:1"
 	svcLANHostCfg   = "urn:dslforum-org:service:LANHostConfigManagement:1"
-	svcHostFilter   = "urn:dslforum-org:service:X_AVM-DE_HostFilter:1"
 	svcRemoteAccess = "urn:dslforum-org:service:X_AVM-DE_RemoteAccess:1"
 	svcMyFritz      = "urn:dslforum-org:service:X_AVM-DE_MyFritz:1"
 	svcOnTel        = "urn:dslforum-org:service:X_AVM-DE_OnTel:1"
@@ -34,10 +37,11 @@ const (
 )
 
 func formatHostForURL(host string) string {
-	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-		return "[" + host + "]"
+	h := strings.TrimSpace(host)
+	if ip := net.ParseIP(h); ip != nil && ip.To4() == nil {
+		return "[" + h + "]"
 	}
-	return host
+	return h
 }
 
 // Client is the high-level strictly read-only FRITZ!Box API facade combining
@@ -153,6 +157,9 @@ func (c *Client) GetWANInfo(ctx context.Context) (*WANInfo, error) {
 	info.ConnectionType = fields["NewConnectionType"]
 	info.UptimeSeconds = parseInt64(fields["NewUptime"])
 	info.IPv4 = strings.TrimSpace(fields["NewExternalIPAddress"])
+	if info.IPv4 == "0.0.0.0" {
+		info.IPv4 = ""
+	}
 	if rawDNS := strings.TrimSpace(fields["NewDNSServers"]); rawDNS != "" {
 		for _, p := range strings.Split(rawDNS, ",") {
 			if t := strings.TrimSpace(p); t != "" {
@@ -172,9 +179,12 @@ func (c *Client) GetWANInfo(ctx context.Context) (*WANInfo, error) {
 	if pfx, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn2", svcIGD2WANIP, "X_AVM_DE_GetIPv6Prefix"); err == nil {
 		addr := strings.TrimSpace(pfx["NewIPv6Prefix"])
 		plen := strings.TrimSpace(pfx["NewPrefixLength"])
-		if addr != "" && plen != "" && !strings.Contains(addr, "/") {
+		switch {
+		case addr == "" || (addr == "::" && (plen == "" || plen == "0")):
+			info.IPv6Prefix = ""
+		case plen != "" && !strings.Contains(addr, "/"):
 			info.IPv6Prefix = addr + "/" + plen
-		} else {
+		default:
 			info.IPv6Prefix = addr
 		}
 	}
@@ -261,6 +271,30 @@ func (c *Client) GetDSLMetrics(ctx context.Context) (DSLInfo, error) {
 		if info.CurrentProfile == "" {
 			info.CurrentProfile = extInfo.CurrentProfile
 		}
+		if info.SNRDownDB == 0 {
+			info.SNRDownDB = extInfo.SNRDownDB
+		}
+		if info.SNRUpDB == 0 {
+			info.SNRUpDB = extInfo.SNRUpDB
+		}
+		if info.AttnDownDB == 0 {
+			info.AttnDownDB = extInfo.AttnDownDB
+		}
+		if info.AttnUpDB == 0 {
+			info.AttnUpDB = extInfo.AttnUpDB
+		}
+		if info.PowerDownDBM == 0 {
+			info.PowerDownDBM = extInfo.PowerDownDBM
+		}
+		if info.PowerUpDBM == 0 {
+			info.PowerUpDBM = extInfo.PowerUpDBM
+		}
+		if info.FECErrors == 0 {
+			info.FECErrors = extInfo.FECErrors
+		}
+		if info.CRCErrors == 0 {
+			info.CRCErrors = extInfo.CRCErrors
+		}
 	}
 
 	if statsFields, err := c.TR064.Call(ctx, "/upnp/control/wandslifconfig1", svcWANDSL, "GetStatisticsTotal"); err == nil {
@@ -335,13 +369,21 @@ type WLANRadio struct {
 }
 
 // GetWLANRadios probes WLANConfiguration:1..4 and returns all discovered radios and stations.
+// If every probed radio fails with a non-404/non-unsupported error, that error is returned so
+// callers do not overwrite a valid cached snapshot on transient failures.
 func (c *Client) GetWLANRadios(ctx context.Context) ([]WLANRadio, error) {
 	radios := make([]WLANRadio, 0, 4)
+	var transientErrs int
+	var lastErr error
 	for i := 1; i <= 4; i++ {
 		svc := fmt.Sprintf("urn:dslforum-org:service:WLANConfiguration:%d", i)
 		ctrl := fmt.Sprintf("/upnp/control/wlanconfig%d", i)
 		info, err := c.TR064.Call(ctx, ctrl, svc, "GetInfo")
 		if err != nil {
+			if !isUnsupportedSOAPError(err) {
+				transientErrs++
+				lastErr = err
+			}
 			continue
 		}
 		radio := WLANRadio{
@@ -371,7 +413,8 @@ func (c *Client) GetWLANRadios(ctx context.Context) ([]WLANRadio, error) {
 			if radio.Security == "" {
 				radio.Security = strings.TrimSpace(ext["NewX_AVM-DE_EncryptionModes"])
 			}
-			if strings.EqualFold(ext["NewX_AVM-DE_UserIsolation"], "1") {
+			if strings.EqualFold(ext["NewX_AVM-DE_UserIsolation"], "1") ||
+				strings.EqualFold(strings.TrimSpace(ext["NewX_AVM-DE_APType"]), "guest") {
 				radio.IsGuest = true
 			}
 		}
@@ -397,7 +440,21 @@ func (c *Client) GetWLANRadios(ctx context.Context) ([]WLANRadio, error) {
 		}
 		radios = append(radios, radio)
 	}
+	if len(radios) == 0 && transientErrs > 0 {
+		return nil, lastErr
+	}
 	return radios, nil
+}
+
+func isUnsupportedSOAPError(err error) bool {
+	var fault *SOAPFaultError
+	if !errors.As(err, &fault) {
+		return false
+	}
+	return fault.HTTPStatus == 404 ||
+		fault.UPnPErrorCode == 401 ||
+		fault.UPnPErrorCode == 501 ||
+		fault.UPnPErrorCode == 602
 }
 
 func normalizeWLANBand(idx int, rawBand, rawChannel string) string {
@@ -422,10 +479,8 @@ func normalizeWLANBand(idx int, rawBand, rawChannel string) string {
 		return "2.4GHz"
 	case 2:
 		return "5GHz"
-	case 3:
-		return "6GHz"
 	default:
-		return "Guest"
+		return ""
 	}
 }
 
@@ -438,15 +493,6 @@ func (c *Client) GetLANAndDHCP(ctx context.Context) (ethInfo map[string]string, 
 	ethStats, _ = c.TR064.Call(ctx, "/upnp/control/lanethernetifconfig", svcLANEthernet, "GetStatistics")
 	dhcp, _ = c.TR064.Call(ctx, "/upnp/control/lanhostconfigmgm", svcLANHostCfg, "GetInfo")
 	return ethInfo, ethStats, dhcp, nil
-}
-
-// GetFilterProfiles fetches configured parental/host filter profiles.
-func (c *Client) GetFilterProfiles(ctx context.Context) ([]FilterProfile, error) {
-	fields, err := c.TR064.Call(ctx, "/upnp/control/x_hostfilter", svcHostFilter, "GetFilterProfiles")
-	if err != nil {
-		return nil, err
-	}
-	return ParseFilterProfilesXML(fields["NewProfileList"])
 }
 
 // DeviceSnapshot holds router metadata, firmware status, time/NTP, and USB/NAS status.
@@ -523,35 +569,52 @@ type DECTHandset struct {
 	Status string `json:"status"`
 }
 
-// TelephonySnapshot holds numbers, VoIP clients, DECT handsets, TAM, and call history.
+// TelephonySnapshot holds numbers, DECT handsets, TAM, and call history.
 type TelephonySnapshot struct {
 	Available    bool          `json:"available"`
 	Numbers      []VoIPNumber  `json:"numbers"`
-	VoIPClients  []VoIPClient  `json:"voip_clients"`
 	DECTHandsets []DECTHandset `json:"dect_handsets"`
 	TAM          []TAMEntry    `json:"tam"`
 	Calls        []CallEntry   `json:"calls"`
+}
+
+// ResolveRouterLocation determines the timezone location for parsing router-local timestamps.
+// When TZ is explicitly configured in the process environment, time.Local is returned so
+// embedded tzdata provides full DST rules; otherwise an offset parsed from Time:1#GetInfo
+// NewCurrentLocalTime is used, falling back to time.Local.
+func ResolveRouterLocation(localTimeStr string) *time.Location {
+	if strings.TrimSpace(os.Getenv("TZ")) != "" {
+		return time.Local
+	}
+	s := strings.TrimSpace(localTimeStr)
+	if s != "" {
+		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05-07:00", "2006-01-02T15:04:05Z0700"} {
+			if t, err := time.Parse(layout, s); err == nil {
+				_, offset := t.Zone()
+				return time.FixedZone("router", offset)
+			}
+		}
+	}
+	return time.Local
 }
 
 // GetTelephony fetches optional telephony resources cleanly without failing when absent.
 func (c *Client) GetTelephony(ctx context.Context) *TelephonySnapshot {
 	snap := &TelephonySnapshot{
 		Numbers:      []VoIPNumber{},
-		VoIPClients:  []VoIPClient{},
 		DECTHandsets: []DECTHandset{},
 		TAM:          []TAMEntry{},
 		Calls:        []CallEntry{},
 	}
 
+	loc := time.Local
+	if ti, err := c.TR064.Call(ctx, "/upnp/control/time", svcTime, "GetInfo"); err == nil {
+		loc = ResolveRouterLocation(ti["NewCurrentLocalTime"])
+	}
+
 	if numFields, err := c.TR064.Call(ctx, "/upnp/control/x_voip", svcVoIP, "X_AVM-DE_GetNumbers"); err == nil {
 		if nums, err := ParseVoIPNumbersXML(numFields["NewNumberList"]); err == nil {
 			snap.Numbers = nums
-			snap.Available = true
-		}
-	}
-	if clFields, err := c.TR064.Call(ctx, "/upnp/control/x_voip", svcVoIP, "X_AVM-DE_GetClients"); err == nil {
-		if cls, err := ParseVoIPClientsXML(clFields["NewX_AVM-DE_ClientList"]); err == nil {
-			snap.VoIPClients = cls
 			snap.Available = true
 		}
 	}
@@ -591,7 +654,7 @@ func (c *Client) GetTelephony(ctx context.Context) *TelephonySnapshot {
 	if clFields, err := c.TR064.Call(ctx, "/upnp/control/x_contact", svcOnTel, "GetCallList"); err == nil {
 		if u := strings.TrimSpace(clFields["NewCallListURL"]); u != "" {
 			if data, err := c.TR064.FetchPath(ctx, u); err == nil {
-				if calls, err := ParseCallListXML(data); err == nil {
+				if calls, err := ParseCallListXMLInLocation(data, loc); err == nil {
 					snap.Calls = calls
 					snap.Available = true
 				}

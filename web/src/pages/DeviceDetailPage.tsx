@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -36,11 +36,12 @@ interface DeviceDetailPageProps {
   onBack: () => void;
   onOpenDevice: (mac: string) => void;
   onOpenInternet: () => void;
+  onOpenSystem: () => void;
 }
 
 function isWifiType(raw: string): boolean {
   const s = raw.toLowerCase();
-  return s.includes('wi') || s.includes('wlan');
+  return s.includes('wi-fi') || s.includes('wifi') || s.includes('wlan') || s.includes('802.11');
 }
 
 function SignalBars({ percent }: { percent: number }) {
@@ -72,15 +73,16 @@ export function DeviceDetailPage({
   onBack,
   onOpenDevice,
   onOpenInternet,
+  onOpenSystem,
 }: DeviceDetailPageProps) {
   const [data, setData] = useState<DeviceDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, background = false) => {
       try {
-        const res = await api.deviceDetail(mac, signal);
+        const res = await api.deviceDetail(mac, signal, background);
         setData(res);
         setError(null);
       } catch (err) {
@@ -98,12 +100,33 @@ export function DeviceDetailPage({
     [mac],
   );
 
+  // Clear previous device state only when the selected MAC changes, not on SSE refreshes.
   useEffect(() => {
+    setData(null);
+    setError(null);
     setLoading(true);
+  }, [mac]);
+
+  const revSum = revisions.clients + revisions.wlan;
+  const prevRevRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
+    prevRevRef.current = revSum;
+
     const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load, revisions.clients, revisions.wlan]);
+    if (!isSseReload) {
+      void load(controller.signal, false);
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(() => {
+      void load(controller.signal, true);
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [load, revSum]);
 
   if (loading && !data) {
     return <PageSkeleton cards={4} charts={1} />;
@@ -132,18 +155,24 @@ export function DeviceDetailPage({
   const name =
     host?.name ||
     station?.name ||
+    data.mesh.name ||
     data.transitions[0]?.name ||
     data.mac;
-  const ip = host?.ip || station?.ip || '—';
-  const active = Boolean(host?.active || station);
+  const ip = host?.ip || station?.ip || data.mesh.ip || '—';
+  const active = Boolean(host?.active || station || data.mesh.in_mesh);
   const iface = host?.interface || (station ? 'Wi-Fi' : data.mesh.link ? (isWifiType(data.mesh.link.type) ? 'Wi-Fi' : 'LAN') : '—');
   const band = station?.band || host?.band || data.mesh.link?.band || '';
-  const signalPercent =
+  const rawPercent =
     station?.signal_percent ??
     host?.signal_percent ??
     data.mesh.link?.signal_percent ??
     null;
-  const signalDbm = host?.signal_dbm ?? (station && station.signal_dbm !== 0 ? station.signal_dbm : null);
+  const signalPercent = typeof rawPercent === 'number' && rawPercent > 0 ? rawPercent : null;
+  const rawDbm = host?.signal_dbm ?? station?.signal_dbm ?? null;
+  const signalDbm =
+    rawDbm !== null && rawDbm !== 0 && !(rawPercent === 0 && rawDbm <= -100)
+      ? rawDbm
+      : null;
   const rxMbps = station?.rx_mbps || data.mesh.link?.rx_mbps || host?.speed_mbps || 0;
   const txMbps = station?.tx_mbps || data.mesh.link?.tx_mbps || host?.speed_mbps || 0;
 
@@ -292,7 +321,15 @@ export function DeviceDetailPage({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <Router className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
-                      {data.mesh.parent.mac ? (
+                      {data.mesh.parent.role === 'master' || !data.mesh.parent.mac ? (
+                        <button
+                          type="button"
+                          onClick={onOpenSystem}
+                          className="cursor-pointer font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
+                        >
+                          {data.mesh.parent.name || 'Mesh Master'}
+                        </button>
+                      ) : (
                         <button
                           type="button"
                           onClick={() => onOpenDevice(data.mesh.parent!.mac)}
@@ -300,10 +337,6 @@ export function DeviceDetailPage({
                         >
                           {data.mesh.parent.name || data.mesh.parent.mac}
                         </button>
-                      ) : (
-                        <span className="font-semibold text-slate-900 dark:text-slate-100">
-                          {data.mesh.parent.name || 'Mesh Master'}
-                        </span>
                       )}
                     </div>
                     {data.mesh.link ? (
@@ -450,9 +483,21 @@ export function DeviceDetailPage({
               const tone =
                 lower === 'online' || lower === 'connected'
                   ? 'emerald'
-                  : lower === 'offline'
+                  : lower === 'offline' || lower === 'disconnected'
                     ? 'rose'
-                    : 'cyan';
+                    : lower === 'iface_change'
+                      ? 'amber'
+                      : 'cyan';
+              const label =
+                lower === 'online' || lower === 'connected'
+                  ? 'Online'
+                  : lower === 'offline' || lower === 'disconnected'
+                    ? 'Offline'
+                    : lower === 'ip_change'
+                      ? 'IP changed'
+                      : lower === 'iface_change'
+                        ? 'Interface changed'
+                        : t.state;
               return (
                 <li
                   key={`${t.ts}-${idx}`}
@@ -460,7 +505,7 @@ export function DeviceDetailPage({
                 >
                   <div className="flex flex-wrap items-center gap-2.5">
                     <StatusPill tone={tone} dot>
-                      {t.state}
+                      {label}
                     </StatusPill>
                     {t.details ? (
                       <span className="font-mono text-slate-600 tabular-nums dark:text-slate-300">

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -40,6 +41,7 @@ type Config struct {
 	SessionIdleTTL time.Duration
 	SessionMaxTTL  time.Duration
 	CookieSecure   string
+	TrustedProxies []netip.Prefix
 
 	PollFastInterval     time.Duration
 	PollFastIdleInterval time.Duration
@@ -191,6 +193,22 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 	}
 	if cfg.SessionSecret == "" {
 		errs = append(errs, errors.New("SESSION_SECRET: required and must not be empty"))
+	} else {
+		if len(cfg.SessionSecret) < 32 {
+			errs = append(errs, fmt.Errorf("SESSION_SECRET: must be at least 32 bytes long, got %d", len(cfg.SessionSecret)))
+		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.SessionSecret)), "change-me") {
+			errs = append(errs, errors.New("SESSION_SECRET: must not use a placeholder starting with \"change-me\""))
+		}
+	}
+
+	if v, ok := lookup("TRUSTED_PROXIES"); ok && strings.TrimSpace(v) != "" {
+		proxies, err := parseTrustedProxies(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: %w", err))
+		} else {
+			cfg.TrustedProxies = proxies
+		}
 	}
 
 	cfg.SessionIdleTTL = getDuration("SESSION_IDLE_TTL", 12*time.Hour)
@@ -220,6 +238,9 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 	cfg.PollFastIdleInterval = getDuration("POLL_FAST_IDLE_INTERVAL", 60*time.Second)
 	if cfg.PollFastIdleInterval <= 0 {
 		errs = append(errs, fmt.Errorf("POLL_FAST_IDLE_INTERVAL: must be > 0, got %s", cfg.PollFastIdleInterval))
+	}
+	if cfg.PollFastInterval > 0 && cfg.PollFastIdleInterval > 0 && cfg.PollFastIdleInterval < cfg.PollFastInterval {
+		errs = append(errs, fmt.Errorf("POLL_FAST_IDLE_INTERVAL (%s) must not be less than POLL_FAST_INTERVAL (%s)", cfg.PollFastIdleInterval, cfg.PollFastInterval))
 	}
 	cfg.PollMediumInterval = getDuration("POLL_MEDIUM_INTERVAL", 30*time.Second)
 	if cfg.PollMediumInterval <= 0 {
@@ -318,15 +339,44 @@ func sanitizeHost(raw string) string {
 	}
 	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
 		s = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	} else if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
+		s = host
 	}
 	return strings.TrimSpace(s)
 }
 
 func formatHostForURL(host string) string {
-	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-		return "[" + host + "]"
+	h := strings.TrimSpace(host)
+	if ip := net.ParseIP(h); ip != nil && ip.To4() == nil {
+		return "[" + h + "]"
 	}
-	return host
+	return h
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	items := parseCSV(raw)
+	out := make([]netip.Prefix, 0, len(items))
+	for _, item := range items {
+		if strings.Contains(item, "/") {
+			pfx, err := netip.ParsePrefix(item)
+			if err != nil {
+				return nil, fmt.Errorf("invalid CIDR %q: %w", item, err)
+			}
+			out = append(out, pfx.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, fmt.Errorf("invalid IP address %q: %w", item, err)
+		}
+		addr = addr.Unmap()
+		bits := 32
+		if addr.Is6() {
+			bits = 128
+		}
+		out = append(out, netip.PrefixFrom(addr, bits))
+	}
+	return out, nil
 }
 
 func parseCSV(raw string) []string {

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -18,7 +17,7 @@ type Store struct {
 }
 
 // Open initializes the SQLite database at path, applies WAL/foreign-key PRAGMAs,
-// and runs idempotent schema migrations creating all 12 tables and indexes.
+// and runs idempotent schema migrations creating all 13 tables and indexes.
 func Open(ctx context.Context, path string) (*Store, error) {
 	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
 		dir := filepath.Dir(path)
@@ -163,7 +162,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			enabled         INTEGER NOT NULL DEFAULT 1,
 			PRIMARY KEY (ts, radio_index)
 		);`,
-		`CREATE INDEX IF NOT EXISTS idx_wlan_samples_radio_ts ON wlan_samples (radio_index, ts);`,
+		`DROP INDEX IF EXISTS idx_wlan_samples_radio_ts;`,
 		`CREATE TABLE IF NOT EXISTS wan_events (
 			id          INTEGER PRIMARY KEY AUTOINCREMENT,
 			ts          INTEGER NOT NULL,
@@ -230,6 +229,17 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("store: alter client_presence_samples: %w", err)
 		}
 	}
+	// One-time idempotent backfill of client_state from client_events so
+	// LoadClientStates does not scan client_events on every slow-tier poll.
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO client_state (mac, first_seen, last_seen)
+		SELECT UPPER(mac), MIN(ts), MAX(ts)
+		FROM client_events
+		WHERE event_type IN ('online', 'offline') AND mac != ''
+		GROUP BY UPPER(mac)
+	`); err != nil {
+		return fmt.Errorf("store: backfill client_state: %w", err)
+	}
 	return nil
 }
 
@@ -259,8 +269,4 @@ func (s *Store) JournalMode(ctx context.Context) (string, error) {
 	var mode string
 	err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode;").Scan(&mode)
 	return mode, err
-}
-
-func nowUnix() int64 {
-	return time.Now().Unix()
 }

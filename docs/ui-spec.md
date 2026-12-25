@@ -24,7 +24,7 @@ The dashboard uses a **dark-first network operations console** aesthetic enginee
 ### Theme & Persistence
 
 - **Default:** Dark mode (`data-theme="dark"` or `.dark` class on `<html>`).
-- **Toggle:** Persisted in `localStorage` under `fritz-dashboard-theme` (`"dark"` | `"light"`). Respect system preference only when no persisted value exists; fall back to dark.
+- **Toggle:** Persisted in `localStorage` under `fritz-dashboard-theme` (`"dark"` | `"light"`). Defaults to dark unless a persisted value exists in `localStorage`.
 - **Surfaces & Borders:**
   - Dark mode: deep slate canvas (`slate-950`), elevated cards (`slate-900`), inset wells/table headers (`slate-900/70` or `slate-800/60`), hairline borders (`border-slate-800`).
   - Light mode: cool off-white canvas (`slate-50`), crisp white cards (`white`), subtle inset wells (`slate-100`), hairline borders (`border-slate-200`).
@@ -121,7 +121,7 @@ High-level operational snapshot powered by `GET /api/overview` plus live SSE `tr
   4. **DSL Sync & SNR (or System Fallback):** If DSL metrics are available, show downstream/upstream sync (Mbit/s) and SNR margin (dB). On non-DSL routers (Fiber/Cable/IP-Client), automatically fall back to **Box CPU / RAM / Temperature** (or a clean WAN link rate card if `ecoStat` is unavailable).
 - **Live Online-Monitor Chart (ECharts):**
   - Rolling real-time downstream and upstream line/area chart updated directly on each SSE `traffic` event.
-  - Toggleable **QoS Priority Stack** view breaking down downstream (default, realtime, prioritized, background) and upstream (realtime, high, default, background) rates.
+  - Toggleable **QoS Priority Stack** view breaking down Downstream (Unicast + Multicast: `down_bps`, `mc_bps`) and Upstream (4 `prio_*` queues: realtime, high, default, low).
   - Axis auto-scaling in Kbit/s or Mbit/s with crisp hover tooltip (`tabular-nums`).
 - **Wi-Fi Bands Quick Summary:**
   - Compact row of cards/pills for detected bands (`2.4 GHz`, `5 GHz`, `6 GHz`, `Guest`): enabled state, channel, client count.
@@ -136,7 +136,7 @@ Deep WAN, throughput, DSL line diagnostics, and addressing view powered by `GET 
 
 - **Throughput History Chart (ECharts):**
   - Full-width downstream (cyan) and upstream (emerald) chart spanning the global `range`.
-  - Backend automatically selects resolution: raw (`1h`, `6h`, `24h` within raw retention), `5m` rollup (`7d`, `30d`), or `1h` rollup (`90d`). Subtle badge indicates active resolution (`raw`, `5m`, `1h`).
+  - Backend automatically selects resolution: raw (`<= 24h`: `1h`, `6h`, `24h`), `5m` rollup (`> 24h` and `<= 14d`: `7d`), or `1h` rollup (`> 14d`: `30d`, `90d`). Subtle badge indicates active resolution (`raw`, `5m`, `1h`).
 - **Daily Transferred Volume Bar Chart (ECharts):**
   - Grouped or stacked daily received (cyan) and sent (emerald) volume (GB/MB).
 - **DSL Summary & Diagnostics Section:**
@@ -180,6 +180,16 @@ LAN topology, client inventory, and presence history powered by `GET /api/networ
 - **Online / Offline Client Timeline:**
   - Recent connect/disconnect transitions ordered newest first, with client name, interface badge, transition arrow (Online emerald / Offline slate/rose), and timestamp.
 
+### 3a. `DeviceDetailPage` (`/network/device/<mac>`)
+
+Drill-down detail view for a single LAN/Wi-Fi/Mesh client reached by clicking a row in `NetworkMeshPage` or `WifiPage`, powered by `GET /api/network/device?mac=`.
+
+- **Device Header Card:** Hostname, MAC address, IPv4/IPv6 addresses, active/offline status pill, interface/band badge, and back navigation to `/network`.
+- **Wi-Fi Station Telemetry (when connected via WLAN):** Signal quality (`%` / dBm), RX/TX link speeds, band/radio details.
+- **Mesh Topology Position:** Indicates whether the device is present in the mesh graph, its depth, parent uplink node (clickable to navigate to parent device), link rate/type, and downstream child nodes (when the device is a repeater/switch).
+- **Port Mappings (Read-Only):** Active/inactive IPv4 port forwards targeting this device's IP address, with a link to `/internet`.
+- **Recent Transitions Timeline:** Chronological online/offline, IP-change, and interface-change events scoped to this MAC address.
+
 ### 4. `WifiPage` (`/wifi`)
 
 Radio configuration, wireless clients, and association trends powered by `GET /api/wifi?range=`.
@@ -198,7 +208,7 @@ Radio configuration, wireless clients, and association trends powered by `GET /a
 Device diagnostics, collector observability, resource trends, and persistent event logs powered by `GET /api/system?range=` and `GET /api/logs?category=&q=&limit=&offset=`.
 
 - **Device & Firmware Card:**
-  - Model name, hardware revision, serial/identifier (if configured to be shown to authenticated admins), FRITZ!OS version, uptime, and firmware update availability badge (amber when update is available).
+  - Model name, hardware revision, FRITZ!OS version, uptime, and firmware update availability badge (amber when update is available).
 - **Time / NTP & USB / NAS Storage Card:**
   - Router clock, timezone, configured NTP server and sync status.
   - USB/NAS summary: storage enabled state, connected USB devices, capacity and used space bar (clean empty state when no USB storage is attached).
@@ -211,7 +221,7 @@ Device diagnostics, collector observability, resource trends, and persistent eve
 - **Persistent Reboot-Surviving Event Log:**
   - Category filter tabs: `All`, `Internet`, `System`, `Wi-Fi`, `Telephony`, `USB`.
   - Debounced (~300 ms) full-text search input querying `q` server-side.
-  - Paginated list/table (`limit`, `offset`) showing timestamp, category pill, source tag, and message text. Deduplicated in SQLite so historical events survive router restarts.
+  - Paginated list/table (`limit`, `offset`) showing timestamp, category pill, and message text. Deduplicated in SQLite so historical events survive router restarts.
 
 ### 6. `TelephonySmartHomePage` (`/telephony`)
 
@@ -238,12 +248,13 @@ All endpoints live under `/api`. Responses are UTF-8 JSON (`application/json`) e
 
 ### Authentication & Exposure Rules
 
-- **Unauthenticated endpoints (ONLY these three):**
+- **Unauthenticated endpoints (ONLY these four):**
   - `GET /api/healthz`
   - `POST /api/auth/login`
   - `GET /api/auth/me`
+  - `POST /api/auth/logout` (idempotent; clears the session cookie even if expired or missing)
 - **All other `/api/*` endpoints require a valid session cookie.** Unauthenticated requests return `401 Unauthorized` with zero router data.
-- **Read-only guarantee:** Every authenticated endpoint is strictly `GET`, with the single exception of `POST /api/auth/logout`.
+- **Read-only guarantee:** Every authenticated endpoint is strictly `GET`. The only mutating HTTP methods are auth lifecycle endpoints (`POST /api/auth/login` and idempotent `POST /api/auth/logout`).
 - **Standard error envelope:**
   ```json
   {
@@ -261,7 +272,7 @@ All endpoints live under `/api`. Responses are UTF-8 JSON (`application/json`) e
 | `GET` | `/api/healthz` | Public | `200` | Liveness probe (`{"status":"ok"}`) |
 | `POST` | `/api/auth/login` | Public | `200`, `400`, `401`, `403`, `429`, `502` | Live FRITZ!Box login & session cookie creation |
 | `GET` | `/api/auth/me` | Public | `200`, `401` | Current session identity check |
-| `POST` | `/api/auth/logout` | Required | `200`, `401` | Destroy session and clear cookie |
+| `POST` | `/api/auth/logout` | Public (idempotent) | `200` | Destroy session (if present) and always clear cookie |
 | `GET` | `/api/overview` | Required | `200`, `401`, `500` | Overview KPIs, Wi-Fi summary, recent events, latest traffic + recent `traffic.history` |
 | `GET` | `/api/internet?range=` | Required | `200`, `400`, `401`, `500` | Throughput series, daily volume, addressing, port mappings, WAN history |
 | `GET` | `/api/dsl?range=` | Required | `200`, `400`, `401`, `500` | DSL availability flag, sync/capacity, SNR/attenuation, error counters |
@@ -306,14 +317,19 @@ Response (`401`):
 ```
 
 #### `POST /api/auth/logout`
-Response (`200`): clears session cookie; body `{ "status": "ok" }`.
+Idempotent: destroys the session row if a valid session cookie is present and always clears the cookie, even if the session is expired or missing. Response (`200`): `{ "status": "ok" }`.
 
 #### `GET /api/overview`
 ```json
 {
   "device": { "model": "FRITZ!Box 7590", "fritz_os": "8.02", "update_available": false, "uptime_seconds": 86400 },
   "internet": { "status": "Connected", "provider": "ISP", "uptime_seconds": 43200, "ipv4": "198.51.100.1", "ipv6_prefix": "2001:db8::/56" },
-  "traffic": { "ts": 1735000000, "down_bps": 12500000, "up_bps": 2100000, "volume_24h_rx_bytes": 0, "volume_24h_tx_bytes": 0, "qos": { "ds": [], "us": [] } },
+  "traffic": {
+    "ts": 1735000000, "down_bps": 12500000, "up_bps": 2100000, "mc_bps": 0,
+    "volume_24h_rx_bytes": 0, "volume_24h_tx_bytes": 0,
+    "qos": { "ds": [0, 0, 0, 0], "us": [0, 0, 0, 0] },
+    "history": [{ "ts": 1735000000, "down_bps": 12500000, "up_bps": 2100000, "mc_bps": 0, "qos": { "ds": [0, 0, 0, 0], "us": [0, 0, 0, 0] } }]
+  },
   "clients": { "total": 18, "lan": 6, "wifi_24": 4, "wifi_5": 7, "wifi_6": 0, "guest": 1, "vpn": 0 },
   "dsl": { "available": true, "down_sync_kbps": 100000, "up_sync_kbps": 40000, "snr_down_db": 9.0, "snr_up_db": 8.0 },
   "system": { "available": true, "cpu_percent": 14, "ram_percent": 42, "temp_c": 58 },
@@ -369,6 +385,26 @@ Response (`200`): clears session cookie; body `{ "status": "ok" }`.
   "lan": { "ports": [], "bytes_rx": 0, "bytes_tx": 0, "errors_rx": 0, "errors_tx": 0 },
   "dhcp": { "enabled": true, "min_ip": "192.0.2.20", "max_ip": "192.0.2.200", "subnet_mask": "255.255.255.0", "gateway": "192.0.2.1" },
   "hosts": [{ "mac": "02:00:00:00:00:10", "name": "workstation", "ip": "192.0.2.20", "active": true, "interface": "LAN", "band": "", "speed_mbps": 1000, "signal_dbm": null, "last_seen": 1735000000 }],
+  "transitions": [{ "ts": 1735000000, "mac": "02:00:00:00:00:10", "name": "workstation", "state": "online", "interface": "LAN" }]
+}
+```
+
+#### `GET /api/network/device?mac=02:00:00:00:00:10`
+Returns `400` when `mac` is missing, `404` when no host, station, mesh node, or client transition matches the MAC address.
+```json
+{
+  "mac": "02:00:00:00:00:10",
+  "host": { "mac": "02:00:00:00:00:10", "name": "workstation", "ip": "192.0.2.20", "active": true, "interface": "LAN", "band": "", "speed_mbps": 1000, "signal_dbm": null, "last_seen": 1735000000 },
+  "station": null,
+  "mesh": {
+    "in_mesh": true,
+    "node_id": "client-1",
+    "depth": 1,
+    "parent": { "id": "node-1", "name": "FRITZ!Box 7590", "mac": "02:00:00:00:00:01", "ip": "192.0.2.1" },
+    "link": { "type": "lan", "band": "", "rx_mbps": 1000, "tx_mbps": 1000, "signal_percent": 0 },
+    "children": []
+  },
+  "port_mappings": [],
   "transitions": [{ "ts": 1735000000, "mac": "02:00:00:00:00:10", "name": "workstation", "state": "online", "interface": "LAN" }]
 }
 ```

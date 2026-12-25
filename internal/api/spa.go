@@ -7,6 +7,18 @@ import (
 	"strings"
 )
 
+func hasDotSegment(cleanPath string) bool {
+	for _, seg := range strings.Split(cleanPath, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) spaHandler() http.Handler {
 	if s.distFS == nil {
 		return http.NotFoundHandler()
@@ -20,9 +32,8 @@ func (s *Server) spaHandler() http.Handler {
 		}
 
 		clean := path.Clean("/" + r.URL.Path)
-		base := path.Base(clean)
-		// Never expose .gitkeep or hidden dotfiles.
-		if base == ".gitkeep" || (strings.HasPrefix(base, ".") && base != ".") {
+		// Never expose .gitkeep or hidden dotfiles in any path segment.
+		if hasDotSegment(clean) {
 			http.NotFound(w, r)
 			return
 		}
@@ -33,6 +44,11 @@ func (s *Server) spaHandler() http.Handler {
 		}
 
 		if info, err := fs.Stat(s.distFS, rel); err == nil && !info.IsDir() {
+			if strings.HasPrefix(clean, "/assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else if rel == "index.html" {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
 			fileServer.ServeHTTP(w, r)
 			return
 		}
@@ -40,8 +56,11 @@ func (s *Server) spaHandler() http.Handler {
 		// SPA fallback to index.html for client-side routes.
 		if data, err := fs.ReadFile(s.distFS, "index.html"); err == nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(data)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(data)
+			}
 			return
 		}
 

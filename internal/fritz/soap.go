@@ -106,6 +106,9 @@ func NewTR064Client(host string, port int, user, pass, tlsFingerprint string, sk
 	hc := &http.Client{
 		Transport: tr,
 		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 	baseURL := fmt.Sprintf("https://%s:%d", formatHostForURL(host), port)
 	c := &TR064Client{
@@ -115,8 +118,15 @@ func NewTR064Client(host string, port int, user, pass, tlsFingerprint string, sk
 		digest:     newDigestClient(hc, user, pass),
 		httpClient: hc,
 	}
-	c.fetcher = newSSRFGuardedClient(tr, host, timeout)
+	c.fetcher = newSSRFGuardedClient(tr, newFetchPolicy(host, "https", port, 49000, ""), timeout)
 	return c
+}
+
+// SetFetchPolicy configures optional extra allowed IGD and WebUI ports/schemes
+// used when validating secondary FetchPath URLs (such as calllist.lua).
+func (c *TR064Client) SetFetchPolicy(igdPort int, webUIURL string) {
+	policy := newFetchPolicy(c.host, "https", c.port, igdPort, webUIURL)
+	c.fetcher = newSSRFGuardedClient(c.httpClient.Transport, policy, c.httpClient.Timeout)
 }
 
 // Call executes an allowlisted read-only TR-064 SOAP action and returns direct child response fields.
@@ -166,6 +176,9 @@ func NewIGDClient(host string, port int, timeout time.Duration) *IGDClient {
 		httpClient: &http.Client{
 			Transport: tr,
 			Timeout:   timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}
 }

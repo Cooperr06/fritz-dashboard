@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Radio, Search, Wifi } from 'lucide-react';
 import type { EChartsCoreOption } from 'echarts/core';
 import { api } from '../api/client';
@@ -54,9 +54,9 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
   const [search, setSearch] = useState('');
 
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, background = false) => {
       try {
-        const res = await api.wifi(range, signal);
+        const res = await api.wifi(range, signal, background);
         setData(res);
         setError(null);
       } catch (err) {
@@ -69,11 +69,26 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
     [range],
   );
 
+  const revSum = revisions.wlan;
+  const prevRevRef = useRef<number | null>(null);
+
   useEffect(() => {
+    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
+    prevRevRef.current = revSum;
+
     const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load, revisions.wlan]);
+    if (!isSseReload) {
+      void load(controller.signal, false);
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(() => {
+      void load(controller.signal, true);
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [load, revSum]);
 
   const associationsOption = useMemo<EChartsCoreOption>(() => {
     const tokens = chartThemeTokens(theme);
@@ -152,6 +167,12 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
     }
     return ['All', ...Array.from(set).sort()];
   }, [data?.stations]);
+
+  useEffect(() => {
+    if (bandFilter !== 'all' && !availableBands.includes(bandFilter)) {
+      setBandFilter('all');
+    }
+  }, [bandFilter, availableBands]);
 
   const filteredStations = useMemo(() => {
     const list = data?.stations ?? [];
@@ -384,15 +405,19 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
                       <StatusPill tone="emerald">{normalizeBandLabel(st.band)}</StatusPill>
                     </td>
                     <td className="px-4 py-2.5">
-                      <div className="flex items-center gap-2 font-mono tabular-nums">
-                        <SignalBars percent={st.signal_percent} />
-                        <span>{st.signal_percent}%</span>
-                        {st.signal_dbm !== 0 ? (
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                            ({st.signal_dbm} dBm)
-                          </span>
-                        ) : null}
-                      </div>
+                      {st.signal_percent > 0 ? (
+                        <div className="flex items-center gap-2 font-mono tabular-nums">
+                          <SignalBars percent={st.signal_percent} />
+                          <span>{st.signal_percent}%</span>
+                          {st.signal_dbm !== null && st.signal_dbm !== 0 && st.signal_percent > 0 ? (
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              ({st.signal_dbm} dBm)
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <span className="font-mono text-slate-400 dark:text-slate-500">—</span>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 font-mono tabular-nums">
                       {st.rx_mbps > 0 ? `${st.rx_mbps} Mbit/s` : '—'}

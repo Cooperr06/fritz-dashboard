@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDown,
@@ -69,9 +69,9 @@ export function OverviewPage({
   const [error, setError] = useState<string | null>(null);
   const [showQos, setShowQos] = useState(false);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async (signal?: AbortSignal, background = false) => {
     try {
-      const res = await api.overview(signal);
+      const res = await api.overview(signal, background);
       setData(res);
       setError(null);
       if (onDeviceInfo) {
@@ -89,11 +89,33 @@ export function OverviewPage({
     }
   }, [onDeviceInfo]);
 
+  const revSum =
+    revisions.wan +
+    revisions.dsl +
+    revisions.resources +
+    revisions.clients +
+    revisions.wlan +
+    revisions.device +
+    revisions.logs;
+  const prevRevRef = useRef<number | null>(null);
+
   useEffect(() => {
+    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
+    prevRevRef.current = revSum;
+
     const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load, revisions.wan, revisions.dsl, revisions.resources, revisions.clients, revisions.wlan, revisions.device, revisions.logs]);
+    if (!isSseReload) {
+      void load(controller.signal, false);
+      return () => controller.abort();
+    }
+    const timer = window.setTimeout(() => {
+      void load(controller.signal, true);
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [load, revSum]);
 
   const effectiveDownBps = latestTraffic?.down_bps ?? data?.traffic.down_bps ?? 0;
   const effectiveUpBps = latestTraffic?.up_bps ?? data?.traffic.up_bps ?? 0;
@@ -192,7 +214,9 @@ export function OverviewPage({
       };
     }
 
-    // QoS Priority Stack view: ds [rt, high, def, low], us [rt, high, def, low] (plotted negative or separate positive bands).
+    // QoS Priority Stack view:
+    // Downstream stacked: DS Unicast (qos.ds[0] fallback max(0, down_bps - mc_bps)) + DS Multicast (qos.ds[1] fallback mc_bps).
+    // Upstream stacked: US Realtime, US High, US Default, US Background (qos.us[0..3]).
     const getQos = (p: TrafficEventPayload, dir: 'ds' | 'us', idx: number): number => {
       const arr = p.qos?.[dir];
       if (!arr || idx >= arr.length) return 0;
@@ -200,8 +224,26 @@ export function OverviewPage({
       return typeof val === 'number' && Number.isFinite(val) ? val : 0;
     };
 
+    const getDsUnicast = (p: TrafficEventPayload): number => {
+      const arr = p.qos?.ds;
+      const mc = Number.isFinite(p.mc_bps) ? (p.mc_bps ?? 0) : 0;
+      if (arr && arr.length > 0 && typeof arr[0] === 'number' && Number.isFinite(arr[0])) {
+        if (arr[0] > 0 || (arr[1] ?? 0) > 0) return arr[0];
+      }
+      return Math.max(0, p.down_bps - mc);
+    };
+
+    const getDsMulticast = (p: TrafficEventPayload): number => {
+      const arr = p.qos?.ds;
+      const mc = Number.isFinite(p.mc_bps) ? (p.mc_bps ?? 0) : 0;
+      if (arr && arr.length > 1 && typeof arr[1] === 'number' && Number.isFinite(arr[1])) {
+        if ((arr[0] ?? 0) > 0 || arr[1] > 0) return arr[1];
+      }
+      return mc;
+    };
+
     const maxVal = livePoints.reduce((acc, p) => {
-      const dsSum = (p.qos?.ds ?? []).reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0);
+      const dsSum = getDsUnicast(p) + getDsMulticast(p);
       const usSum = (p.qos?.us ?? []).reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0);
       return Math.max(acc, dsSum, usSum, p.down_bps, p.up_bps);
     }, 10_000);
@@ -241,44 +283,24 @@ export function OverviewPage({
       },
       series: [
         {
-          name: 'DS Default',
+          name: 'DS Unicast',
           type: 'line',
           stack: 'ds',
           showSymbol: false,
           areaStyle: { opacity: 0.45 },
           lineStyle: { width: 1.2 },
           itemStyle: { color: tokens.cyan },
-          data: livePoints.map((p) => Number((getQos(p, 'ds', 2) / divisor).toFixed(3))),
+          data: livePoints.map((p) => Number((getDsUnicast(p) / divisor).toFixed(3))),
         },
         {
-          name: 'DS Realtime',
-          type: 'line',
-          stack: 'ds',
-          showSymbol: false,
-          areaStyle: { opacity: 0.5 },
-          lineStyle: { width: 1.2 },
-          itemStyle: { color: tokens.sky },
-          data: livePoints.map((p) => Number((getQos(p, 'ds', 0) / divisor).toFixed(3))),
-        },
-        {
-          name: 'DS Prioritized',
+          name: 'DS Multicast',
           type: 'line',
           stack: 'ds',
           showSymbol: false,
           areaStyle: { opacity: 0.45 },
           lineStyle: { width: 1.2 },
           itemStyle: { color: tokens.violet },
-          data: livePoints.map((p) => Number((getQos(p, 'ds', 1) / divisor).toFixed(3))),
-        },
-        {
-          name: 'DS Background',
-          type: 'line',
-          stack: 'ds',
-          showSymbol: false,
-          areaStyle: { opacity: 0.35 },
-          lineStyle: { width: 1.2 },
-          itemStyle: { color: tokens.slate },
-          data: livePoints.map((p) => Number((getQos(p, 'ds', 3) / divisor).toFixed(3))),
+          data: livePoints.map((p) => Number((getDsMulticast(p) / divisor).toFixed(3))),
         },
         {
           name: 'US Realtime',
@@ -331,7 +353,7 @@ export function OverviewPage({
   if (!data) return null;
 
   const hasQosData = livePoints.some(
-    (p) => (p.qos?.ds?.length ?? 0) > 1 || (p.qos?.us?.length ?? 0) > 1,
+    (p) => (p.qos?.ds?.length ?? 0) > 0 || (p.qos?.us?.length ?? 0) > 0,
   );
 
   return (
@@ -341,11 +363,11 @@ export function OverviewPage({
       {/* 4 Hero Metric Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {/* 1. Internet Status */}
-        <Card className="cursor-pointer p-5 transition hover:border-cyan-500/40" >
+        <Card className="transition hover:border-cyan-500/40">
           <button
             type="button"
             onClick={() => onNavigate('/internet')}
-            className="w-full cursor-pointer text-left"
+            className="w-full cursor-pointer p-5 text-left"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
@@ -368,11 +390,11 @@ export function OverviewPage({
         </Card>
 
         {/* 2. Throughput & 24h Volume */}
-        <Card className="cursor-pointer p-5 transition hover:border-cyan-500/40">
+        <Card className="transition hover:border-cyan-500/40">
           <button
             type="button"
             onClick={() => onNavigate('/internet')}
-            className="w-full cursor-pointer text-left"
+            className="w-full cursor-pointer p-5 text-left"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
@@ -398,11 +420,11 @@ export function OverviewPage({
         </Card>
 
         {/* 3. Active Clients */}
-        <Card className="cursor-pointer p-5 transition hover:border-cyan-500/40">
+        <Card className="transition hover:border-cyan-500/40">
           <button
             type="button"
             onClick={() => onNavigate('/network')}
-            className="w-full cursor-pointer text-left"
+            className="w-full cursor-pointer p-5 text-left"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
@@ -426,6 +448,11 @@ export function OverviewPage({
               {data.clients.wifi_6 > 0 ? (
                 <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
                   6G {data.clients.wifi_6}
+                </span>
+              ) : null}
+              {(data.clients.wifi_other ?? 0) > 0 ? (
+                <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
+                  Wi-Fi {data.clients.wifi_other}
                 </span>
               ) : null}
               <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">
@@ -504,7 +531,7 @@ export function OverviewPage({
               {formatBps(effectiveDownBps)} / {formatBps(effectiveUpBps)}
             </div>
             <div className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-              Multicast: <span className="tabular-nums">{formatBps(data.traffic.mc_bps)}</span>
+              Multicast: <span className="tabular-nums">{formatBps(latestTraffic?.mc_bps ?? data.traffic.mc_bps)}</span>
             </div>
           </Card>
         )}

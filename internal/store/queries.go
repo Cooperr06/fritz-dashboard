@@ -245,9 +245,10 @@ func (s *Store) InsertClientEvent(ctx context.Context, ev ClientEvent) error {
 	if details == "" && ev.Interface != "" {
 		details = ev.Interface
 	}
+	mac := strings.ToUpper(strings.TrimSpace(ev.MAC))
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO client_events (ts, mac, hostname, ip, event_type, details) VALUES (?, ?, ?, ?, ?, ?)
-	`, ev.TS, ev.MAC, ev.Hostname, ev.IP, ev.EventType, details)
+	`, ev.TS, mac, ev.Hostname, ev.IP, ev.EventType, details)
 	return err
 }
 
@@ -402,6 +403,35 @@ func (s *Store) QueryTrafficSeries(ctx context.Context, fromTS, toTS int64) ([]T
 			return nil, res, err
 		}
 		if len(pts) > 0 || res == "raw" {
+			if len(pts) > 0 {
+				if res == "1h" {
+					tailStart := pts[len(pts)-1].TS + 3600
+					if tailStart < fromTS {
+						tailStart = fromTS
+					}
+					if tailStart <= toTS {
+						if tail5m, err := s.queryTrafficTable(ctx, "5m", tailStart, toTS); err == nil && len(tail5m) > 0 {
+							pts = append(pts, tail5m...)
+							tailStart = tail5m[len(tail5m)-1].TS + 300
+						}
+					}
+					if tailStart <= toTS {
+						if tailRaw, err := s.queryTrafficTable(ctx, "raw", tailStart, toTS); err == nil && len(tailRaw) > 0 {
+							pts = append(pts, tailRaw...)
+						}
+					}
+				} else if res == "5m" {
+					tailStart := pts[len(pts)-1].TS + 300
+					if tailStart < fromTS {
+						tailStart = fromTS
+					}
+					if tailStart <= toTS {
+						if tailRaw, err := s.queryTrafficTable(ctx, "raw", tailStart, toTS); err == nil && len(tailRaw) > 0 {
+							pts = append(pts, tailRaw...)
+						}
+					}
+				}
+			}
 			ds := Downsample(pts, MaxSeriesPoints, combineTrafficPoints)
 			if ds == nil {
 				ds = []TrafficPoint{}
@@ -462,31 +492,108 @@ func combineTrafficPoints(b []TrafficPoint) TrafficPoint {
 }
 
 func (s *Store) QueryDailyVolume(ctx context.Context, fromTS, toTS int64) ([]DailyVolume, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	byDay := make(map[string]*DailyVolume)
+	dayOrder := make([]string, 0)
+	addDay := func(day string, rx, tx int64) {
+		dv, ok := byDay[day]
+		if !ok {
+			dv = &DailyVolume{Day: day}
+			byDay[day] = dv
+			dayOrder = append(dayOrder, day)
+		}
+		dv.RXBytes += rx
+		dv.TXBytes += tx
+	}
+
+	// Accumulate completed hours from traffic_rollups_1h, then remaining completed
+	// 5-minute buckets from traffic_rollups_5m, then unrolled raw traffic_samples.
+	// This keeps >7d charts complete without double-counting boundary intervals.
+	cursor := fromTS
+
+	addFromQuery := func(query string, start, end int64, bucketSecs int64) error {
+		if start > end {
+			return nil
+		}
+		rows, err := s.db.QueryContext(ctx, query, start, end)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var maxTS int64 = -1
+		for rows.Next() {
+			var day string
+			var rx, tx sql.NullInt64
+			var lastTS sql.NullInt64
+			if err := rows.Scan(&day, &rx, &tx, &lastTS); err != nil {
+				return err
+			}
+			addDay(day, rx.Int64, tx.Int64)
+			if lastTS.Valid && lastTS.Int64 > maxTS {
+				maxTS = lastTS.Int64
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if maxTS >= 0 {
+			next := maxTS + bucketSecs
+			if next > cursor {
+				cursor = next
+			}
+		}
+		return nil
+	}
+
+	if err := addFromQuery(`
+		SELECT strftime('%Y-%m-%d', bucket_ts, 'unixepoch') AS day,
+		       SUM(bytes_received_delta),
+		       SUM(bytes_sent_delta),
+		       MAX(bucket_ts)
+		FROM traffic_rollups_1h
+		WHERE bucket_ts >= ? AND bucket_ts <= ?
+		GROUP BY day
+		ORDER BY day ASC
+	`, cursor, toTS, 3600); err != nil {
+		return nil, err
+	}
+
+	if err := addFromQuery(`
+		SELECT strftime('%Y-%m-%d', bucket_ts, 'unixepoch') AS day,
+		       SUM(bytes_received_delta),
+		       SUM(bytes_sent_delta),
+		       MAX(bucket_ts)
+		FROM traffic_rollups_5m
+		WHERE bucket_ts >= ? AND bucket_ts <= ?
+		GROUP BY day
+		ORDER BY day ASC
+	`, cursor, toTS, 300); err != nil {
+		return nil, err
+	}
+
+	if err := addFromQuery(`
 		SELECT strftime('%Y-%m-%d', ts, 'unixepoch') AS day,
 		       SUM(bytes_received_delta),
-		       SUM(bytes_sent_delta)
+		       SUM(bytes_sent_delta),
+		       MAX(ts)
 		FROM traffic_samples
 		WHERE ts >= ? AND ts <= ?
 		GROUP BY day
 		ORDER BY day ASC
-	`, fromTS, toTS)
-	if err != nil {
+	`, cursor, toTS, 1); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]DailyVolume, 0)
-	for rows.Next() {
-		var dv DailyVolume
-		var rx, tx sql.NullInt64
-		if err := rows.Scan(&dv.Day, &rx, &tx); err != nil {
-			return nil, err
+
+	// Sort days lexicographically (YYYY-MM-DD).
+	for i := 1; i < len(dayOrder); i++ {
+		for j := i; j > 0 && dayOrder[j] < dayOrder[j-1]; j-- {
+			dayOrder[j], dayOrder[j-1] = dayOrder[j-1], dayOrder[j]
 		}
-		dv.RXBytes = rx.Int64
-		dv.TXBytes = tx.Int64
-		out = append(out, dv)
 	}
-	return out, rows.Err()
+	out := make([]DailyVolume, 0, len(dayOrder))
+	for _, day := range dayOrder {
+		out = append(out, *byDay[day])
+	}
+	return out, nil
 }
 
 func (s *Store) GetLatestDSL(ctx context.Context) (*DSLSample, error) {
@@ -794,10 +901,19 @@ func (s *Store) GetRecentClientEvents(ctx context.Context, limit int) ([]ClientE
 		if err := rows.Scan(&ev.TS, &ev.MAC, &ev.Hostname, &ev.IP, &ev.EventType, &ev.Details); err != nil {
 			return nil, err
 		}
-		ev.Interface = ev.Details
+		normalizeClientEvent(&ev)
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+func normalizeClientEvent(ev *ClientEvent) {
+	if ev.EventType == "online" || ev.EventType == "offline" {
+		ev.Interface = ev.Details
+		ev.Details = ""
+	} else {
+		ev.Interface = ""
+	}
 }
 
 // QueryDeviceLogs returns paginated, category-filtered, substring-searched device logs.
@@ -905,9 +1021,8 @@ func (s *Store) UpsertClientLastSeen(ctx context.Context, activeMACs []string, t
 	return tx.Commit()
 }
 
-// LoadClientStates returns all known client_state rows, backfilling any MAC
-// that only appears in client_events (online/offline transitions) without ever
-// reading legacy snapshot payloads.
+// LoadClientStates returns all known client_state rows.
+// Legacy event-only MACs are backfilled once during schema migration.
 func (s *Store) LoadClientStates(ctx context.Context) (map[string]ClientState, error) {
 	out := make(map[string]ClientState)
 	rows, err := s.db.QueryContext(ctx, `SELECT mac, first_seen, last_seen FROM client_state`)
@@ -922,31 +1037,7 @@ func (s *Store) LoadClientStates(ctx context.Context) (map[string]ClientState, e
 		}
 		out[strings.ToUpper(cs.MAC)] = cs
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	evRows, err := s.db.QueryContext(ctx, `
-		SELECT UPPER(mac), MIN(ts), MAX(ts)
-		FROM client_events
-		WHERE event_type IN ('online', 'offline') AND mac != ''
-		GROUP BY UPPER(mac)
-	`)
-	if err != nil {
-		return out, nil
-	}
-	defer evRows.Close()
-	for evRows.Next() {
-		var mac string
-		var minTS, maxTS int64
-		if err := evRows.Scan(&mac, &minTS, &maxTS); err != nil {
-			continue
-		}
-		if _, exists := out[mac]; !exists {
-			out[mac] = ClientState{MAC: mac, FirstSeen: minTS, LastSeen: maxTS}
-		}
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // GetClientEventsByMAC returns the newest transition events for a single MAC.
@@ -954,13 +1045,14 @@ func (s *Store) GetClientEventsByMAC(ctx context.Context, mac string, limit int)
 	if limit <= 0 {
 		limit = 50
 	}
+	normMAC := strings.ToUpper(strings.TrimSpace(mac))
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT ts, mac, hostname, ip, event_type, details
 		FROM client_events
-		WHERE UPPER(mac) = UPPER(?)
+		WHERE mac = ?
 		ORDER BY ts DESC, id DESC
 		LIMIT ?
-	`, strings.TrimSpace(mac), limit)
+	`, normMAC, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -971,7 +1063,7 @@ func (s *Store) GetClientEventsByMAC(ctx context.Context, mac string, limit int)
 		if err := rows.Scan(&ev.TS, &ev.MAC, &ev.Hostname, &ev.IP, &ev.EventType, &ev.Details); err != nil {
 			return nil, err
 		}
-		ev.Interface = ev.Details
+		normalizeClientEvent(&ev)
 		out = append(out, ev)
 	}
 	return out, rows.Err()

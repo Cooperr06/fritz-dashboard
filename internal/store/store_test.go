@@ -193,11 +193,11 @@ func TestRetentionPruningAndSessions(t *testing.T) {
 
 func TestClientStateEventsAndRecentTraffic(t *testing.T) {
 	ctx := context.Background()
-	st, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	st, err := Open(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer st.Close()
 
 	// Seed active MACs at t=1000, then update one at t=2000.
 	if err := st.UpsertClientLastSeen(ctx, []string{"02:00:00:00:00:aa", "02:00:00:00:00:BB"}, 1000); err != nil {
@@ -218,6 +218,14 @@ func TestClientStateEventsAndRecentTraffic(t *testing.T) {
 		t.Fatalf("InsertClientEvent: %v", err)
 	}
 
+	// Reopen DB so migrate() performs one-time backfill of legacy event-only MACs.
+	_ = st.Close()
+	st, err = Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer st.Close()
+
 	states, err := st.LoadClientStates(ctx)
 	if err != nil {
 		t.Fatalf("LoadClientStates: %v", err)
@@ -233,8 +241,19 @@ func TestClientStateEventsAndRecentTraffic(t *testing.T) {
 	}
 
 	evs, err := st.GetClientEventsByMAC(ctx, "02:00:00:00:00:aa", 10)
-	if err != nil || len(evs) != 1 || evs[0].Hostname != "workstation" {
+	if err != nil || len(evs) != 1 || evs[0].Hostname != "workstation" || evs[0].Interface != "LAN" || evs[0].Details != "" {
 		t.Fatalf("GetClientEventsByMAC = %+v, err=%v", evs, err)
+	}
+
+	// ip_change keeps Details and leaves Interface empty.
+	if err := st.InsertClientEvent(ctx, ClientEvent{
+		TS: 1900, MAC: "02:00:00:00:00:dd", Hostname: "phone", EventType: "ip_change", Details: "192.0.2.1 -> 192.0.2.2",
+	}); err != nil {
+		t.Fatalf("InsertClientEvent ip_change: %v", err)
+	}
+	ipEvs, err := st.GetClientEventsByMAC(ctx, "02:00:00:00:00:DD", 10)
+	if err != nil || len(ipEvs) != 1 || ipEvs[0].Interface != "" || ipEvs[0].Details != "192.0.2.1 -> 192.0.2.2" {
+		t.Fatalf("ip_change event = %+v, err=%v", ipEvs, err)
 	}
 
 	// Recent traffic samples must return ascending order capped to limit.
@@ -249,5 +268,72 @@ func TestClientStateEventsAndRecentTraffic(t *testing.T) {
 	}
 	if recent[0].TS != 30 || recent[1].TS != 40 || recent[2].TS != 50 {
 		t.Fatalf("expected ascending [30,40,50], got [%d,%d,%d]", recent[0].TS, recent[1].TS, recent[2].TS)
+	}
+}
+
+func TestIncrementalRollupsPreservePrunedBoundaryAndTail(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// Start cleanly at an hour boundary.
+	base := int64(1800000000 - (1800000000 % 3600))
+	// Hour 0: 1200 bytes RX.
+	for i := int64(0); i < 12; i++ {
+		if err := st.InsertTrafficSample(ctx, TrafficSample{
+			TS: base + i*300, DownBPS: 1000, UpBPS: 500, BytesReceivedDelta: 100, BytesSentDelta: 50,
+		}); err != nil {
+			t.Fatalf("InsertTrafficSample h0: %v", err)
+		}
+	}
+	if err := st.ComputeRollups(ctx, base+3600); err != nil {
+		t.Fatalf("ComputeRollups h0: %v", err)
+	}
+
+	// Simulate partial raw retention prune inside hour 0 (delete first 10 samples).
+	if _, err := st.DB().ExecContext(ctx, `DELETE FROM traffic_samples WHERE ts < ?`, base+3000); err != nil {
+		t.Fatalf("prune partial raw: %v", err)
+	}
+	// Add hour 1 tail (unrolled raw sample at base+3660 with 777 bytes RX).
+	if err := st.InsertTrafficSample(ctx, TrafficSample{
+		TS: base + 3660, DownBPS: 2000, UpBPS: 1000, BytesReceivedDelta: 777, BytesSentDelta: 111,
+	}); err != nil {
+		t.Fatalf("InsertTrafficSample h1: %v", err)
+	}
+	// Re-run rollups: hour 0 5m/1h buckets must NOT be overwritten by partial data.
+	if err := st.ComputeRollups(ctx, base+3700); err != nil {
+		t.Fatalf("ComputeRollups h1: %v", err)
+	}
+
+	var h0RX int64
+	if err := st.DB().QueryRowContext(ctx, `SELECT bytes_received_delta FROM traffic_rollups_1h WHERE bucket_ts = ?`, base).Scan(&h0RX); err != nil {
+		t.Fatalf("query h0 rollup: %v", err)
+	}
+	if h0RX != 1200 {
+		t.Fatalf("boundary hour 0 RX corrupted after prune+rollup: got %d, want 1200", h0RX)
+	}
+
+	// QueryDailyVolume must sum 1h rollup (1200) + unrolled tail (777) = 1977.
+	dv, err := st.QueryDailyVolume(ctx, base, base+7200)
+	if err != nil {
+		t.Fatalf("QueryDailyVolume: %v", err)
+	}
+	var sumRX int64
+	for _, d := range dv {
+		sumRX += d.RXBytes
+	}
+	if sumRX != 1977 {
+		t.Fatalf("QueryDailyVolume total RX = %d, want 1977", sumRX)
+	}
+
+	// QueryTrafficSeries on 30d range selects 1h AND appends live tail point at base+3660.
+	pts, res, err := st.QueryTrafficSeries(ctx, base, base+30*86400)
+	if err != nil {
+		t.Fatalf("QueryTrafficSeries: %v", err)
+	}
+	if res != "1h" {
+		t.Fatalf("res = %q, want 1h", res)
+	}
+	if len(pts) < 2 || pts[len(pts)-1].TS != base+3660 {
+		t.Fatalf("expected live tail point at %d, got %+v", base+3660, pts)
 	}
 }
