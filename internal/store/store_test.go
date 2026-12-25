@@ -190,3 +190,64 @@ func TestRetentionPruningAndSessions(t *testing.T) {
 		t.Fatalf("expected deleted session to be nil")
 	}
 }
+
+func TestClientStateEventsAndRecentTraffic(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	// Seed active MACs at t=1000, then update one at t=2000.
+	if err := st.UpsertClientLastSeen(ctx, []string{"02:00:00:00:00:aa", "02:00:00:00:00:BB"}, 1000); err != nil {
+		t.Fatalf("UpsertClientLastSeen 1: %v", err)
+	}
+	if err := st.UpsertClientLastSeen(ctx, []string{"02:00:00:00:00:AA"}, 2000); err != nil {
+		t.Fatalf("UpsertClientLastSeen 2: %v", err)
+	}
+	// Seed an event-only MAC for backfill.
+	if err := st.InsertClientEvent(ctx, ClientEvent{
+		TS: 1500, MAC: "02:00:00:00:00:CC", Hostname: "legacy", EventType: "offline", Interface: "Wi-Fi",
+	}); err != nil {
+		t.Fatalf("InsertClientEvent: %v", err)
+	}
+	if err := st.InsertClientEvent(ctx, ClientEvent{
+		TS: 1800, MAC: "02:00:00:00:00:aa", Hostname: "workstation", EventType: "online", Interface: "LAN",
+	}); err != nil {
+		t.Fatalf("InsertClientEvent: %v", err)
+	}
+
+	states, err := st.LoadClientStates(ctx)
+	if err != nil {
+		t.Fatalf("LoadClientStates: %v", err)
+	}
+	if s := states["02:00:00:00:00:AA"]; s.FirstSeen != 1000 || s.LastSeen != 2000 {
+		t.Fatalf("AA state = %+v, want first=1000 last=2000", s)
+	}
+	if s := states["02:00:00:00:00:BB"]; s.FirstSeen != 1000 || s.LastSeen != 1000 {
+		t.Fatalf("BB state = %+v, want first=1000 last=1000", s)
+	}
+	if s := states["02:00:00:00:00:CC"]; s.LastSeen != 1500 {
+		t.Fatalf("CC backfilled state = %+v, want last=1500", s)
+	}
+
+	evs, err := st.GetClientEventsByMAC(ctx, "02:00:00:00:00:aa", 10)
+	if err != nil || len(evs) != 1 || evs[0].Hostname != "workstation" {
+		t.Fatalf("GetClientEventsByMAC = %+v, err=%v", evs, err)
+	}
+
+	// Recent traffic samples must return ascending order capped to limit.
+	for i := 1; i <= 5; i++ {
+		if err := st.InsertTrafficSample(ctx, TrafficSample{TS: int64(i * 10), DownBPS: int64(i * 1000)}); err != nil {
+			t.Fatalf("InsertTrafficSample: %v", err)
+		}
+	}
+	recent, err := st.GetRecentTrafficSamples(ctx, 3)
+	if err != nil || len(recent) != 3 {
+		t.Fatalf("GetRecentTrafficSamples = %d, err=%v", len(recent), err)
+	}
+	if recent[0].TS != 30 || recent[1].TS != 40 || recent[2].TS != 50 {
+		t.Fatalf("expected ascending [30,40,50], got [%d,%d,%d]", recent[0].TS, recent[1].TS, recent[2].TS)
+	}
+}

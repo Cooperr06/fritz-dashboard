@@ -59,6 +59,7 @@ export interface OverviewResponse {
     volume_24h_rx_bytes: number;
     volume_24h_tx_bytes: number;
     qos: QosRates;
+    history?: TrafficEventPayload[];
   };
   clients: {
     total: number;
@@ -190,6 +191,7 @@ export interface MeshNode {
   role: string;
   ip: string;
   mac: string;
+  depth?: number;
 }
 
 export interface MeshLink {
@@ -214,6 +216,7 @@ export interface NetworkHost {
   signal_percent?: number | null;
   guest?: boolean;
   vpn?: boolean;
+  first_seen?: number;
   last_seen: number;
 }
 
@@ -413,5 +416,59 @@ export interface SmartHomeResponse {
     energy_kwh: number | null;
     temp_c: number | null;
     target_temp_c: number | null;
+  }>;
+}
+
+export interface DeviceMeshPeer {
+  id: string;
+  name: string;
+  mac: string;
+  ip: string;
+}
+
+export interface DeviceMeshChild extends DeviceMeshPeer {
+  type: string;
+  band: string;
+  rx_mbps: number;
+  tx_mbps: number;
+  signal_percent?: number | null;
+}
+
+export interface DeviceMeshLinkInfo {
+  type: string;
+  band: string;
+  rx_mbps: number;
+  tx_mbps: number;
+  signal_percent?: number | null;
+}
+
+export interface DeviceDetailResponse {
+  mac: string;
+  host: NetworkHost | null;
+  station: WifiStation | null;
+  mesh: {
+    in_mesh: boolean;
+    node_id: string;
+    depth: number;
+    parent: DeviceMeshPeer | null;
+    link: DeviceMeshLinkInfo | null;
+    children: DeviceMeshChild[];
+  };
+  port_mappings: Array<{
+    enabled: boolean;
+    protocol: string;
+    external_port: number;
+    internal_client: string;
+    internal_port: number;
+    description: string;
+    lease_duration: number;
+  }>;
+  transitions: Array<{
+    ts: number;
+    mac: string;
+    name: string;
+    state: string;
+    interface: string;
+    details?: string;
   }>;
 }

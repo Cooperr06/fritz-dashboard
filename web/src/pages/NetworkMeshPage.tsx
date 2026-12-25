@@ -24,6 +24,7 @@ import {
 import type { ThemeMode } from '../utils/theme';
 import { chartThemeTokens, EChart } from '../components/EChart';
 import { MeshTopologySvg } from '../components/MeshTopologySvg';
+import type { RoutePath } from '../components/AppShell';
 import {
   Card,
   CardHeader,
@@ -37,6 +38,8 @@ interface NetworkMeshPageProps {
   range: TimeRange;
   theme: ThemeMode;
   revisions: StreamRevisions;
+  onOpenDevice: (mac: string) => void;
+  onNavigate: (path: RoutePath) => void;
 }
 
 type HostFilter = 'all' | 'active' | 'lan' | 'wifi' | 'guest' | 'vpn';
@@ -71,7 +74,13 @@ function ipv4SortKey(ip: string): number {
   );
 }
 
-export function NetworkMeshPage({ range, theme, revisions }: NetworkMeshPageProps) {
+export function NetworkMeshPage({
+  range,
+  theme,
+  revisions,
+  onOpenDevice,
+  onNavigate,
+}: NetworkMeshPageProps) {
   const [data, setData] = useState<NetworkResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -270,6 +279,8 @@ export function NetworkMeshPage({ range, theme, revisions }: NetworkMeshPageProp
           nodes={data.topology.nodes}
           links={data.topology.links}
           hosts={data.hosts}
+          onOpenDevice={onOpenDevice}
+          onOpenSystem={() => onNavigate('/system')}
         />
       </Card>
 
@@ -488,9 +499,19 @@ export function NetworkMeshPage({ range, theme, revisions }: NetworkMeshPageProp
                     className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
                   >
                     <td className="py-2.5 pr-4 pl-5">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">
-                        {host.name || 'Unnamed device'}
-                      </div>
+                      {host.mac ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenDevice(host.mac)}
+                          className="cursor-pointer text-left font-medium text-cyan-700 hover:underline dark:text-cyan-300"
+                        >
+                          {host.name || 'Unnamed device'}
+                        </button>
+                      ) : (
+                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                          {host.name || 'Unnamed device'}
+                        </div>
+                      )}
                       <div className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                         {host.mac || '—'}
                       </div>
@@ -526,10 +547,22 @@ export function NetworkMeshPage({ range, theme, revisions }: NetworkMeshPageProp
                       </StatusPill>
                     </td>
                     <td
-                      className="py-2.5 pr-5 pl-4 font-mono whitespace-nowrap text-slate-500 tabular-nums dark:text-slate-400"
-                      title={formatTimestamp(host.last_seen, true)}
+                      className="py-2.5 pr-5 pl-4 font-mono whitespace-nowrap tabular-nums"
+                      title={
+                        host.last_seen > 0
+                          ? formatTimestamp(host.last_seen, true)
+                          : 'Not yet observed active by fritz-dashboard'
+                      }
                     >
-                      {formatRelativeTime(host.last_seen)}
+                      {host.active ? (
+                        <span className="text-emerald-600 dark:text-emerald-400">Active now</span>
+                      ) : host.last_seen > 0 ? (
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {formatRelativeTime(host.last_seen)}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 dark:text-slate-500">Not seen active</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -562,9 +595,19 @@ export function NetworkMeshPage({ range, theme, revisions }: NetworkMeshPageProp
                       {online ? 'Online' : 'Offline'}
                     </StatusPill>
                     <div className="min-w-0">
-                      <span className="font-medium text-slate-900 dark:text-slate-100">
-                        {t.name || t.mac}
-                      </span>
+                      {t.mac ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenDevice(t.mac)}
+                          className="cursor-pointer font-medium text-cyan-700 hover:underline dark:text-cyan-300"
+                        >
+                          {t.name || t.mac}
+                        </button>
+                      ) : (
+                        <span className="font-medium text-slate-900 dark:text-slate-100">
+                          {t.name || t.mac}
+                        </span>
+                      )}
                       {t.interface ? (
                         <span className="ml-2 text-slate-500 dark:text-slate-400">
                           {t.interface}

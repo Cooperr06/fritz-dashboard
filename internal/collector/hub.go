@@ -12,14 +12,29 @@ type Event struct {
 
 // Hub is a non-blocking pub/sub broker for SSE clients.
 type Hub struct {
-	mu   sync.RWMutex
-	subs map[chan Event]struct{}
+	mu       sync.RWMutex
+	subs     map[chan Event]struct{}
+	activity chan struct{}
 }
 
 // NewHub constructs an empty SSE broadcast hub.
 func NewHub() *Hub {
 	return &Hub{
-		subs: make(map[chan Event]struct{}),
+		subs:     make(map[chan Event]struct{}),
+		activity: make(chan struct{}, 1),
+	}
+}
+
+// ActivityChan returns a channel signalled whenever the subscriber count
+// transitions between idle (0) and active (>0).
+func (h *Hub) ActivityChan() <-chan struct{} {
+	return h.activity
+}
+
+func (h *Hub) signalActivity() {
+	select {
+	case h.activity <- struct{}{}:
+	default:
 	}
 }
 
@@ -27,18 +42,27 @@ func NewHub() *Hub {
 func (h *Hub) Subscribe() (<-chan Event, func()) {
 	ch := make(chan Event, 32)
 	h.mu.Lock()
+	wasIdle := len(h.subs) == 0
 	h.subs[ch] = struct{}{}
 	h.mu.Unlock()
+	if wasIdle {
+		h.signalActivity()
+	}
 
 	var once sync.Once
 	unsub := func() {
 		once.Do(func() {
 			h.mu.Lock()
-			if _, ok := h.subs[ch]; ok {
+			_, ok := h.subs[ch]
+			if ok {
 				delete(h.subs, ch)
 				close(ch)
 			}
+			nowIdle := ok && len(h.subs) == 0
 			h.mu.Unlock()
+			if nowIdle {
+				h.signalActivity()
+			}
 		})
 	}
 	return ch, unsub

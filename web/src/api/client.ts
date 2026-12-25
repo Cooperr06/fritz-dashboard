@@ -1,6 +1,7 @@
 import type {
   ApiErrorBody,
   AuthUser,
+  DeviceDetailResponse,
   DslResponse,
   InternetResponse,
   LogCategory,
@@ -135,6 +136,10 @@ export const api = {
 
   network(range: TimeRange, signal?: AbortSignal): Promise<NetworkResponse> {
     return request<NetworkResponse>(`/api/network?range=${encodeURIComponent(range)}`, { signal });
+  },
+
+  deviceDetail(mac: string, signal?: AbortSignal): Promise<DeviceDetailResponse> {
+    return request<DeviceDetailResponse>(`/api/network/device?mac=${encodeURIComponent(mac)}`, { signal });
   },
 
   wifi(range: TimeRange, signal?: AbortSignal): Promise<WifiResponse> {

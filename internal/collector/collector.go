@@ -61,6 +61,7 @@ type EnrichedHost struct {
 	SignalPercent int    `json:"signal_percent"`
 	Guest         bool   `json:"guest"`
 	VPN           bool   `json:"vpn"`
+	FirstSeen     int64  `json:"first_seen,omitempty"`
 	LastSeen      int64  `json:"last_seen"`
 }
 
@@ -84,11 +85,12 @@ type WLANSnapshot struct {
 
 // TopologyNode represents a node in the simplified mesh topology graph.
 type TopologyNode struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Role string `json:"role"`
-	IP   string `json:"ip"`
-	MAC  string `json:"mac"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Role  string `json:"role"`
+	IP    string `json:"ip"`
+	MAC   string `json:"mac"`
+	Depth int    `json:"depth"`
 }
 
 // TopologyLink represents an edge in the simplified mesh topology graph.
@@ -170,6 +172,10 @@ func New(cfg *config.Config, client *fritz.Client, ecoStat *fritz.EcoStatClient,
 	if log == nil {
 		log = slog.Default()
 	}
+	fastInterval := cfg.PollFastIdleInterval
+	if fastInterval <= 0 {
+		fastInterval = 60 * time.Second
+	}
 	c := &Collector{
 		cfg:      cfg,
 		client:   client,
@@ -179,7 +185,7 @@ func New(cfg *config.Config, client *fritz.Client, ecoStat *fritz.EcoStatClient,
 		log:      log,
 		ecoAvail: ecoStat != nil,
 		health: map[string]TierHealth{
-			"fast":   {Tier: "fast", IntervalSeconds: int(cfg.PollFastInterval.Seconds()), Status: "pending"},
+			"fast":   {Tier: "fast", IntervalSeconds: int(fastInterval.Seconds()), Status: "pending"},
 			"medium": {Tier: "medium", IntervalSeconds: int(cfg.PollMediumInterval.Seconds()), Status: "pending"},
 			"slow":   {Tier: "slow", IntervalSeconds: int(cfg.PollSlowInterval.Seconds()), Status: "pending"},
 			"rare":   {Tier: "rare", IntervalSeconds: int(cfg.PollRareInterval.Seconds()), Status: "pending"},
@@ -193,7 +199,7 @@ func New(cfg *config.Config, client *fritz.Client, ecoStat *fritz.EcoStatClient,
 func (c *Collector) Start(ctx context.Context) {
 	c.hydrateSnapshots(ctx)
 
-	c.startTier(ctx, "fast", c.cfg.PollFastInterval, c.pollFast)
+	c.startAdaptiveFastTier(ctx)
 	c.startTier(ctx, "medium", c.cfg.PollMediumInterval, c.pollMedium)
 	c.startTier(ctx, "slow", c.cfg.PollSlowInterval, c.pollSlow)
 	c.startTier(ctx, "rare", c.cfg.PollRareInterval, c.pollRare)
@@ -279,6 +285,81 @@ func (c *Collector) hydrateSnapshots(ctx context.Context) {
 		c.prevTX = t.BytesSentTotal
 		c.hasPrevCnt = true
 	}
+}
+
+func (c *Collector) fastInterval() time.Duration {
+	if c.hub != nil && c.hub.SubscriberCount() > 0 {
+		return c.cfg.PollFastInterval
+	}
+	if c.cfg.PollFastIdleInterval > 0 {
+		return c.cfg.PollFastIdleInterval
+	}
+	return c.cfg.PollFastInterval
+}
+
+func (c *Collector) setTierInterval(name string, interval time.Duration) {
+	secs := int(interval.Seconds())
+	if secs < 1 && interval > 0 {
+		secs = 1
+	}
+	c.mu.Lock()
+	h := c.health[name]
+	h.IntervalSeconds = secs
+	c.health[name] = h
+	c.mu.Unlock()
+}
+
+func (c *Collector) startAdaptiveFastTier(ctx context.Context) {
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		var lastRun time.Time
+		runNow := func() {
+			iv := c.fastInterval()
+			c.setTierInterval("fast", iv)
+			lastRun = time.Now()
+			c.execTier(ctx, "fast", iv, c.pollFast)
+		}
+
+		runNow()
+
+		timer := time.NewTimer(c.fastInterval())
+		defer timer.Stop()
+
+		var actCh <-chan struct{}
+		if c.hub != nil {
+			actCh = c.hub.ActivityChan()
+		}
+
+		resetTimer := func(d time.Duration) {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(d)
+		}
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				runNow()
+				resetTimer(c.fastInterval())
+			case <-actCh:
+				iv := c.fastInterval()
+				c.setTierInterval("fast", iv)
+				if c.hub != nil && c.hub.SubscriberCount() > 0 && time.Since(lastRun) >= c.cfg.PollFastInterval {
+					runNow()
+					resetTimer(c.fastInterval())
+				} else {
+					resetTimer(iv)
+				}
+			}
+		}
+	}()
 }
 
 func (c *Collector) startTier(ctx context.Context, name string, interval time.Duration, fn func(context.Context) (bool, error)) {
@@ -643,6 +724,9 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 		return degraded, err
 	}
 
+	clientStates, _ := c.store.LoadClientStates(ctx)
+	activeMACs := make([]string, 0, len(rawHosts))
+
 	enriched := make([]EnrichedHost, 0, len(rawHosts))
 	hostByMAC := make(map[string]EnrichedHost, len(rawHosts))
 	var activeCount, lanCount, wlanCount, guestCount, vpnCount int
@@ -655,6 +739,23 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 		if name == "" {
 			name = h.MACAddress
 		}
+		macUpper := strings.ToUpper(strings.TrimSpace(h.MACAddress))
+		cs := clientStates[macUpper]
+		var firstSeen, lastSeen int64
+		if h.Active {
+			lastSeen = now
+			if cs.FirstSeen > 0 {
+				firstSeen = cs.FirstSeen
+			} else {
+				firstSeen = now
+			}
+			if macUpper != "" {
+				activeMACs = append(activeMACs, macUpper)
+			}
+		} else {
+			firstSeen = cs.FirstSeen
+			lastSeen = cs.LastSeen
+		}
 		iface := normalizeInterface(h.InterfaceType)
 		eh := EnrichedHost{
 			MAC:       h.MACAddress,
@@ -665,7 +766,8 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 			SpeedMbps: h.Speed,
 			Guest:     h.Guest,
 			VPN:       h.VPN,
-			LastSeen:  now,
+			FirstSeen: firstSeen,
+			LastSeen:  lastSeen,
 		}
 		if meta, ok := wlanByMAC[h.MACAddress]; ok {
 			eh.Band = meta.band
@@ -739,6 +841,11 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 	if raw, err := json.Marshal(WLANSnapshot{Radios: radios, Stations: stations}); err == nil {
 		_ = c.store.SaveSnapshot(ctx, "wlan", raw, now)
 	}
+	if len(activeMACs) > 0 {
+		if err := c.store.UpsertClientLastSeen(ctx, activeMACs, now); err != nil {
+			c.log.Debug("failed to persist client_state", "err", err)
+		}
+	}
 	if raw, err := json.Marshal(enriched); err == nil {
 		_ = c.store.SaveSnapshot(ctx, "hosts", raw, now)
 	}
@@ -755,7 +862,7 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 
 	// Best-effort Mesh topology graph.
 	if mesh, err := c.client.GetMeshList(ctx); err == nil && mesh != nil {
-		topo := buildMeshTopology(mesh, wlanByMAC)
+		topo := buildMeshTopology(mesh, wlanByMAC, hostByMAC)
 		if raw, err := json.Marshal(topo); err == nil {
 			_ = c.store.SaveSnapshot(ctx, "mesh", raw, now)
 		}
@@ -924,62 +1031,231 @@ func signalPercentToDBM(pct int) int {
 	return -100 + (pct*70)/100
 }
 
-func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta) MeshTopology {
+func bandFromMeshInterface(iface fritz.MeshInterface) string {
+	low := strings.ToLower(iface.Name + " " + iface.Type)
+	switch {
+	case strings.Contains(low, "6g") || strings.Contains(low, "6 g"):
+		return "6GHz"
+	case strings.Contains(low, "5g") || strings.Contains(low, "5 g"):
+		return "5GHz"
+	case strings.Contains(low, "2.4") || strings.Contains(low, "24g"):
+		return "2.4GHz"
+	}
+	if iface.CurrentChannel > 0 {
+		if iface.CurrentChannel >= 32 {
+			return "5GHz"
+		}
+		return "2.4GHz"
+	}
+	return ""
+}
+
+func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, hostByMAC map[string]EnrichedHost) MeshTopology {
 	topo := MeshTopology{
 		Available: len(mesh.Nodes) > 0,
 		Nodes:     make([]TopologyNode, 0, len(mesh.Nodes)),
 		Links:     make([]TopologyLink, 0),
 	}
-	seenLinks := make(map[string]struct{})
+	if len(mesh.Nodes) == 0 {
+		return topo
+	}
+
+	nodeByID := make(map[string]fritz.MeshNode, len(mesh.Nodes))
+	hostUpper := make(map[string]EnrichedHost, len(hostByMAC))
+	for mac, h := range hostByMAC {
+		hostUpper[strings.ToUpper(strings.TrimSpace(mac))] = h
+	}
+	wlanUpper := make(map[string]wlanMeta, len(wlanByMAC))
+	for mac, m := range wlanByMAC {
+		wlanUpper[strings.ToUpper(strings.TrimSpace(mac))] = m
+	}
+
+	var masterID string
+	var fallbackMeshedID string
 	for _, n := range mesh.Nodes {
+		if n.UID == "" {
+			continue
+		}
+		nodeByID[n.UID] = n
 		role := strings.ToLower(strings.TrimSpace(n.MeshRole))
-		if role == "" {
+		if masterID == "" && strings.Contains(role, "master") {
+			masterID = n.UID
+		}
+		if fallbackMeshedID == "" && n.IsMeshed {
+			fallbackMeshedID = n.UID
+		}
+	}
+	if masterID == "" {
+		if fallbackMeshedID != "" {
+			masterID = fallbackMeshedID
+		} else {
+			masterID = mesh.Nodes[0].UID
+		}
+	}
+	if _, ok := nodeByID[masterID]; !ok {
+		return topo
+	}
+
+	// Build undirected adjacency graph from CONNECTED links only.
+	type edgeInfo struct {
+		peerID        string
+		linkType      string
+		band          string
+		rxMbps        int
+		txMbps        int
+		signalPercent int
+	}
+	pairEdge := make(map[string]edgeInfo)
+	adj := make(map[string][]string)
+
+	pairKey := func(a, b string) string {
+		if a < b {
+			return a + "|" + b
+		}
+		return b + "|" + a
+	}
+
+	for _, n := range mesh.Nodes {
+		for _, iface := range n.NodeInterfaces {
+			linkType := "lan"
+			lowType := strings.ToLower(iface.Type)
+			if strings.Contains(lowType, "wlan") || strings.Contains(lowType, "wifi") {
+				linkType = "wifi"
+			}
+			ifaceBand := bandFromMeshInterface(iface)
+
+			for _, lnk := range iface.NodeLinks {
+				if lnk.Node1UID == "" || lnk.Node2UID == "" || lnk.Node1UID == lnk.Node2UID {
+					continue
+				}
+				// Ignore disconnected or inactive links so ghost edges don't flatten or pollute the tree.
+				if lnk.State != "" && !strings.EqualFold(lnk.State, "CONNECTED") {
+					continue
+				}
+				n1, ok1 := nodeByID[lnk.Node1UID]
+				n2, ok2 := nodeByID[lnk.Node2UID]
+				if !ok1 || !ok2 {
+					continue
+				}
+
+				band := ifaceBand
+				sig := 0
+				if m, ok := wlanUpper[strings.ToUpper(n1.DeviceMAC)]; ok {
+					if band == "" {
+						band = m.band
+					}
+					if m.signalPercent > sig {
+						sig = m.signalPercent
+					}
+				}
+				if m, ok := wlanUpper[strings.ToUpper(n2.DeviceMAC)]; ok {
+					if band == "" {
+						band = m.band
+					}
+					if m.signalPercent > sig {
+						sig = m.signalPercent
+					}
+				}
+				rxMbps := lnk.CurDataRateRX / 1000
+				txMbps := lnk.CurDataRateTX / 1000
+
+				k := pairKey(lnk.Node1UID, lnk.Node2UID)
+				if existing, exists := pairEdge[k]; exists {
+					// Prefer richer metadata (Wi-Fi band / non-zero speed / signal).
+					if existing.linkType == "lan" && linkType == "wifi" && (existing.rxMbps == 0 && existing.txMbps == 0) {
+						existing.linkType = linkType
+					}
+					if existing.band == "" && band != "" {
+						existing.band = band
+					}
+					if rxMbps > existing.rxMbps {
+						existing.rxMbps = rxMbps
+					}
+					if txMbps > existing.txMbps {
+						existing.txMbps = txMbps
+					}
+					if sig > existing.signalPercent {
+						existing.signalPercent = sig
+					}
+					pairEdge[k] = existing
+					continue
+				}
+				pairEdge[k] = edgeInfo{
+					linkType:      linkType,
+					band:          band,
+					rxMbps:        rxMbps,
+					txMbps:        txMbps,
+					signalPercent: sig,
+				}
+				adj[lnk.Node1UID] = append(adj[lnk.Node1UID], lnk.Node2UID)
+				adj[lnk.Node2UID] = append(adj[lnk.Node2UID], lnk.Node1UID)
+			}
+		}
+	}
+
+	// BFS from Mesh Master to orient every edge parent -> child and assign true depth.
+	depthByID := map[string]int{masterID: 0}
+	parentByID := make(map[string]string)
+	queue := []string{masterID}
+	order := []string{masterID}
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, nxt := range adj[cur] {
+			if _, seen := depthByID[nxt]; seen {
+				continue
+			}
+			depthByID[nxt] = depthByID[cur] + 1
+			parentByID[nxt] = cur
+			queue = append(queue, nxt)
+			order = append(order, nxt)
+		}
+	}
+
+	for _, id := range order {
+		n := nodeByID[id]
+		mac := strings.ToUpper(strings.TrimSpace(n.DeviceMAC))
+		host := hostUpper[mac]
+		role := strings.ToLower(strings.TrimSpace(n.MeshRole))
+		if id == masterID {
+			role = "master"
+		} else if role == "" {
 			if n.IsMeshed {
 				role = "repeater"
 			} else {
 				role = "client"
 			}
 		}
+		name := strings.TrimSpace(n.DeviceName)
+		if name == "" {
+			name = host.Name
+		}
+		if name == "" {
+			name = strings.TrimSpace(n.DeviceModel)
+		}
+		if name == "" {
+			name = mac
+		}
 		topo.Nodes = append(topo.Nodes, TopologyNode{
-			ID:   n.UID,
-			Name: n.DeviceName,
-			Role: role,
-			MAC:  strings.ToUpper(n.DeviceMAC),
+			ID:    id,
+			Name:  name,
+			Role:  role,
+			IP:    host.IP,
+			MAC:   mac,
+			Depth: depthByID[id],
 		})
-		for _, iface := range n.NodeInterfaces {
-			linkType := "lan"
-			if strings.Contains(strings.ToLower(iface.Type), "wlan") || strings.Contains(strings.ToLower(iface.Type), "wifi") {
-				linkType = "wifi"
-			}
-			for _, lnk := range iface.NodeLinks {
-				if lnk.Node1UID == "" || lnk.Node2UID == "" {
-					continue
-				}
-				key := lnk.Node1UID + "->" + lnk.Node2UID
-				rev := lnk.Node2UID + "->" + lnk.Node1UID
-				if _, ok := seenLinks[key]; ok {
-					continue
-				}
-				if _, ok := seenLinks[rev]; ok {
-					continue
-				}
-				seenLinks[key] = struct{}{}
-				var sig int
-				var band string
-				if meta, ok := wlanByMAC[strings.ToUpper(n.DeviceMAC)]; ok {
-					sig = meta.signalPercent
-					band = meta.band
-				}
-				topo.Links = append(topo.Links, TopologyLink{
-					Source:        lnk.Node1UID,
-					Target:        lnk.Node2UID,
-					Type:          linkType,
-					Band:          band,
-					RXMbps:        lnk.CurDataRateRX / 1000,
-					TXMbps:        lnk.CurDataRateTX / 1000,
-					SignalPercent: sig,
-				})
-			}
+		if pid, hasParent := parentByID[id]; hasParent {
+			info := pairEdge[pairKey(pid, id)]
+			topo.Links = append(topo.Links, TopologyLink{
+				Source:        pid,
+				Target:        id,
+				Type:          info.linkType,
+				Band:          info.band,
+				RXMbps:        info.rxMbps,
+				TXMbps:        info.txMbps,
+				SignalPercent: info.signalPercent,
+			})
 		}
 	}
 	return topo

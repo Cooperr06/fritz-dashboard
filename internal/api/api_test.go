@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -105,7 +106,7 @@ func setupTestServer(t *testing.T) (*httptest.Server, *store.Store, *collector.H
 }
 
 func TestAPIAuthFlowEndpointsSSEAndSPA(t *testing.T) {
-	ts, _, hub, routerLogouts := setupTestServer(t)
+	ts, st, hub, routerLogouts := setupTestServer(t)
 	client := ts.Client()
 
 	// 1. Public healthz + security headers.
@@ -129,6 +130,7 @@ func TestAPIAuthFlowEndpointsSSEAndSPA(t *testing.T) {
 		"/api/internet",
 		"/api/dsl",
 		"/api/network",
+		"/api/network/device?mac=02:00:00:00:00:10",
 		"/api/wifi",
 		"/api/system",
 		"/api/logs",
@@ -243,7 +245,60 @@ func TestAPIAuthFlowEndpointsSSEAndSPA(t *testing.T) {
 		}
 	}
 
-	// 6. Invalid range/category return 400.
+	// 6. Verify overview traffic.history and device detail endpoint.
+	_, ovBody := authGet("/api/overview")
+	var ovJSON struct {
+		Traffic struct {
+			History []json.RawMessage `json:"history"`
+		} `json:"traffic"`
+	}
+	if err := json.Unmarshal(ovBody, &ovJSON); err != nil {
+		t.Fatalf("unmarshal overview: %v", err)
+	}
+	if ovJSON.Traffic.History == nil {
+		t.Fatalf("expected traffic.history array in overview response")
+	}
+
+	// Unauthenticated device detail request must return 401.
+	if resp, err := client.Get(ts.URL + "/api/network/device?mac=02:00:00:00:00:10"); err != nil {
+		t.Fatalf("unauth device detail: %v", err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauth device detail = %d, want 401", resp.StatusCode)
+		}
+	}
+	if r, _ := authGet("/api/network/device"); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing mac = %d, want 400", r.StatusCode)
+	}
+	if r, _ := authGet("/api/network/device?mac=02:00:00:99:99:99"); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown mac = %d, want 404", r.StatusCode)
+	}
+
+	// Seed snapshots + client_state and verify device detail 200 and accurate last_seen.
+	now := time.Now().Unix()
+	_ = st.SaveSnapshot(context.Background(), "hosts", []byte(`[
+		{"mac":"02:00:00:00:00:10","name":"workstation","ip":"192.0.2.10","active":true,"interface":"Wi-Fi","band":"5GHz","speed_mbps":866,"last_seen":`+fmt.Sprint(now)+`},
+		{"mac":"02:00:00:00:00:20","name":"dormant-tablet","ip":"192.0.2.20","active":false,"interface":"Wi-Fi","band":"","speed_mbps":0,"last_seen":0}
+	]`), now)
+	_ = st.SaveSnapshot(context.Background(), "mesh", []byte(`{
+		"available":true,
+		"nodes":[
+			{"id":"m","name":"FRITZ!Box","role":"master","ip":"192.0.2.1","mac":"02:00:00:00:00:01","depth":0},
+			{"id":"w","name":"workstation","role":"client","ip":"192.0.2.10","mac":"02:00:00:00:00:10","depth":1}
+		],
+		"links":[{"source":"m","target":"w","type":"wifi","band":"5GHz","rx_mbps":866,"tx_mbps":780,"signal_percent":85}]
+	}`), now)
+	rDev, bDev := authGet("/api/network/device?mac=02:00:00:00:00:10")
+	if rDev.StatusCode != http.StatusOK || !strings.Contains(string(bDev), `"workstation"`) || !strings.Contains(string(bDev), `"in_mesh":true`) {
+		t.Fatalf("device detail = %d body=%s", rDev.StatusCode, bDev)
+	}
+	rDormant, bDormant := authGet("/api/network/device?mac=02:00:00:00:00:20")
+	if rDormant.StatusCode != http.StatusOK || !strings.Contains(string(bDormant), `"last_seen":0`) {
+		t.Fatalf("dormant device detail = %d body=%s", rDormant.StatusCode, bDormant)
+	}
+
+	// 7. Invalid range/category return 400.
 	if r, _ := authGet("/api/internet?range=99y"); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid range = %d, want 400", r.StatusCode)
 	}

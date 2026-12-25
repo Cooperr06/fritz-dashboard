@@ -23,7 +23,8 @@ This document defines the public container deployment contract for `fritz-dashbo
 | `SESSION_IDLE_TTL` | `12h` | No | Go duration (`> 0`). Sliding idle timeout for authenticated sessions; must not exceed `SESSION_MAX_TTL`. |
 | `SESSION_MAX_TTL` | `168h` | No | Go duration (`> 0`). Absolute maximum session lifetime regardless of activity. |
 | `COOKIE_SECURE` | `auto` | No | One of `auto`, `true`, or `false`. In `auto` mode, sets `Secure` when `X-Forwarded-Proto: https` or TLS is detected. |
-| `POLL_FAST_INTERVAL` | `10s` | No | Go duration (`>= 5s` recommended). Online monitor / live throughput tier. |
+| `POLL_FAST_INTERVAL` | `10s` | No | Go duration (`>= 5s` recommended). Online monitor / live throughput tier when at least one dashboard tab is connected via SSE. |
+| `POLL_FAST_IDLE_INTERVAL` | `60s` | No | Go duration (`>= 10s` recommended). Reduced online monitor polling interval when no dashboard viewers are connected. |
 | `POLL_MEDIUM_INTERVAL` | `30s` | No | Go duration (`>= 10s` recommended). DSL statistics and optional `ecoStat` tier. |
 | `POLL_SLOW_INTERVAL` | `60s` | No | Go duration (`>= 30s` recommended). Hosts, mesh topology, Wi-Fi, LAN/DHCP tier. |
 | `POLL_RARE_INTERVAL` | `300s` | No | Go duration (`>= 60s` recommended). Event log, firmware/NTP/USB, telephony, Smart Home tier. |

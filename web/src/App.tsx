@@ -12,6 +12,14 @@ import { NetworkMeshPage } from './pages/NetworkMeshPage';
 import { WifiPage } from './pages/WifiPage';
 import { SystemLogsPage } from './pages/SystemLogsPage';
 import { TelephonySmartHomePage } from './pages/TelephonySmartHomePage';
+import { DeviceDetailPage } from './pages/DeviceDetailPage';
+
+const DEVICE_ROUTE_PREFIX = '/network/device/';
+
+interface ParsedRoute {
+  navPath: RoutePath;
+  deviceMac: string | null;
+}
 
 const VALID_ROUTES = new Set<RoutePath>([
   '/',
@@ -22,21 +30,29 @@ const VALID_ROUTES = new Set<RoutePath>([
   '/telephony',
 ]);
 
-function normalizeRoute(pathname: string): RoutePath {
+function parseRoute(pathname: string): ParsedRoute {
+  if (pathname.startsWith(DEVICE_ROUTE_PREFIX)) {
+    const rawMac = pathname.slice(DEVICE_ROUTE_PREFIX.length);
+    if (rawMac.trim() !== '') {
+      try {
+        return { navPath: '/network', deviceMac: decodeURIComponent(rawMac).toUpperCase() };
+      } catch {
+        return { navPath: '/network', deviceMac: rawMac.toUpperCase() };
+      }
+    }
+  }
   const cleaned = pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
   if (VALID_ROUTES.has(cleaned as RoutePath)) {
-    return cleaned as RoutePath;
+    return { navPath: cleaned as RoutePath, deviceMac: null };
   }
-  return '/';
+  return { navPath: '/', deviceMac: null };
 }
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [currentPath, setCurrentPath] = useState<RoutePath>(() =>
-    normalizeRoute(window.location.pathname),
-  );
+  const [route, setRoute] = useState<ParsedRoute>(() => parseRoute(window.location.pathname));
   const [range, setRange] = useState<TimeRange>('24h');
   const [deviceBadge, setDeviceBadge] = useState<{
     model: string;
@@ -45,16 +61,26 @@ export function App() {
   } | null>(null);
 
   const navigate = useCallback((path: RoutePath) => {
-    setCurrentPath(path);
+    setRoute({ navPath: path, deviceMac: null });
     if (window.location.pathname !== path) {
       window.history.pushState(null, '', path);
+    }
+  }, []);
+
+  const openDevice = useCallback((mac: string) => {
+    const norm = mac.trim().toUpperCase();
+    if (!norm) return;
+    const urlPath = `${DEVICE_ROUTE_PREFIX}${encodeURIComponent(norm)}`;
+    setRoute({ navPath: '/network', deviceMac: norm });
+    if (window.location.pathname !== urlPath) {
+      window.history.pushState(null, '', urlPath);
     }
   }, []);
 
   // Sync browser back/forward history
   useEffect(() => {
     const onPopState = () => {
-      setCurrentPath(normalizeRoute(window.location.pathname));
+      setRoute(parseRoute(window.location.pathname));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -114,7 +140,7 @@ export function App() {
 
   // Fetch lightweight device badge on authenticated mount when starting on non-overview route
   useEffect(() => {
-    if (!user || currentPath === '/' || deviceBadge) return;
+    if (!user || (route.navPath === '/' && !route.deviceMac) || deviceBadge) return;
     const controller = new AbortController();
     api
       .overview(controller.signal)
@@ -131,7 +157,7 @@ export function App() {
         // Ignore badge preload errors; active view handles its own error state.
       });
     return () => controller.abort();
-  }, [user, currentPath, deviceBadge]);
+  }, [user, route.navPath, route.deviceMac, deviceBadge]);
 
   if (!authChecked) {
     return (
@@ -148,10 +174,13 @@ export function App() {
         onToggleTheme={toggleTheme}
         onSuccess={(authenticatedUser) => {
           setUser(authenticatedUser);
-          const normalized = normalizeRoute(window.location.pathname);
-          setCurrentPath(normalized);
-          if (window.location.pathname !== normalized) {
-            window.history.replaceState(null, '', normalized);
+          const parsed = parseRoute(window.location.pathname);
+          setRoute(parsed);
+          const canonical = parsed.deviceMac
+            ? `${DEVICE_ROUTE_PREFIX}${encodeURIComponent(parsed.deviceMac)}`
+            : parsed.navPath;
+          if (window.location.pathname !== canonical) {
+            window.history.replaceState(null, '', canonical);
           }
         }}
       />
@@ -160,7 +189,7 @@ export function App() {
 
   return (
     <AppShell
-      currentPath={currentPath}
+      currentPath={route.navPath}
       onNavigate={navigate}
       user={user}
       onLogout={() => void handleLogout()}
@@ -170,8 +199,17 @@ export function App() {
       onToggleTheme={toggleTheme}
       streamStatus={stream.status}
       deviceBadge={deviceBadge}
+      pageTitleOverride={route.deviceMac ? 'Device Details' : undefined}
     >
-      {currentPath === '/' ? (
+      {route.deviceMac ? (
+        <DeviceDetailPage
+          mac={route.deviceMac}
+          revisions={stream.revisions}
+          onBack={() => navigate('/network')}
+          onOpenDevice={openDevice}
+          onOpenInternet={() => navigate('/internet')}
+        />
+      ) : route.navPath === '/' ? (
         <OverviewPage
           theme={theme}
           latestTraffic={stream.latestTraffic}
@@ -180,13 +218,29 @@ export function App() {
           onNavigate={navigate}
           onDeviceInfo={handleDeviceInfo}
         />
-      ) : currentPath === '/internet' ? (
-        <InternetDslPage range={range} theme={theme} revisions={stream.revisions} />
-      ) : currentPath === '/network' ? (
-        <NetworkMeshPage range={range} theme={theme} revisions={stream.revisions} />
-      ) : currentPath === '/wifi' ? (
-        <WifiPage range={range} theme={theme} revisions={stream.revisions} />
-      ) : currentPath === '/system' ? (
+      ) : route.navPath === '/internet' ? (
+        <InternetDslPage
+          range={range}
+          theme={theme}
+          revisions={stream.revisions}
+          onNavigate={navigate}
+        />
+      ) : route.navPath === '/network' ? (
+        <NetworkMeshPage
+          range={range}
+          theme={theme}
+          revisions={stream.revisions}
+          onOpenDevice={openDevice}
+          onNavigate={navigate}
+        />
+      ) : route.navPath === '/wifi' ? (
+        <WifiPage
+          range={range}
+          theme={theme}
+          revisions={stream.revisions}
+          onOpenDevice={openDevice}
+        />
+      ) : route.navPath === '/system' ? (
         <SystemLogsPage range={range} theme={theme} revisions={stream.revisions} />
       ) : (
         <TelephonySmartHomePage revisions={stream.revisions} />

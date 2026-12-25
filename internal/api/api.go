@@ -52,6 +52,7 @@ func NewServer(st *store.Store, col *collector.Collector, hub *collector.Hub, au
 	protected.HandleFunc("GET /api/internet", s.handleInternet)
 	protected.HandleFunc("GET /api/dsl", s.handleDSL)
 	protected.HandleFunc("GET /api/network", s.handleNetwork)
+	protected.HandleFunc("GET /api/network/device", s.handleNetworkDevice)
 	protected.HandleFunc("GET /api/wifi", s.handleWiFi)
 	protected.HandleFunc("GET /api/system", s.handleSystem)
 	protected.HandleFunc("GET /api/logs", s.handleLogs)

@@ -58,6 +58,7 @@ interface AppShellProps {
     fritzOs: string;
     updateAvailable: boolean;
   } | null;
+  pageTitleOverride?: string;
   children: ReactNode;
 }
 
@@ -72,6 +73,7 @@ export function AppShell({
   onToggleTheme,
   streamStatus,
   deviceBadge,
+  pageTitleOverride,
   children,
 }: AppShellProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -211,7 +213,7 @@ export function AppShell({
                 <Menu className="h-5 w-5" />
               </button>
               <h1 className="truncate text-base font-semibold text-slate-900 sm:text-lg dark:text-slate-100">
-                {activeItem?.title ?? 'Overview'}
+                {pageTitleOverride ?? activeItem?.title ?? 'Overview'}
               </h1>
               {deviceBadge && (deviceBadge.model || deviceBadge.fritzOs) ? (
                 <span className="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 tabular-nums md:inline-flex dark:border-slate-700/80 dark:bg-slate-900 dark:text-slate-300">

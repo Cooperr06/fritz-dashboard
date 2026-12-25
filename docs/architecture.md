@@ -84,7 +84,7 @@ Recommended production container posture:
   - `PRAGMA synchronous = NORMAL;`
   - `PRAGMA foreign_keys = ON;`
 
-### Schema (12 Tables)
+### Schema (13 Tables)
 
 ```sql
 -- 1. Raw fast-tier traffic samples (10s interval)
@@ -255,6 +255,13 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at
     ON sessions (expires_at);
+
+-- 13. Persistent per-MAC first_seen / last_seen (updated only when active)
+CREATE TABLE IF NOT EXISTS client_state (
+    mac        TEXT PRIMARY KEY,
+    first_seen INTEGER NOT NULL DEFAULT 0,
+    last_seen  INTEGER NOT NULL DEFAULT 0
+);
 ```
 
 ### Rollups, Range Resolution & Retention

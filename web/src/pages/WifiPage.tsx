@@ -20,6 +20,7 @@ interface WifiPageProps {
   range: TimeRange;
   theme: ThemeMode;
   revisions: StreamRevisions;
+  onOpenDevice: (mac: string) => void;
 }
 
 function SignalBars({ percent }: { percent: number }) {
@@ -45,7 +46,7 @@ function SignalBars({ percent }: { percent: number }) {
   );
 }
 
-export function WifiPage({ range, theme, revisions }: WifiPageProps) {
+export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProps) {
   const [data, setData] = useState<WifiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -362,9 +363,19 @@ export function WifiPage({ range, theme, revisions }: WifiPageProps) {
                     className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
                   >
                     <td className="px-5 py-2.5">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">
-                        {st.name || 'Unnamed station'}
-                      </div>
+                      {st.mac ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenDevice(st.mac)}
+                          className="cursor-pointer text-left font-medium text-cyan-700 hover:underline dark:text-cyan-300"
+                        >
+                          {st.name || 'Unnamed station'}
+                        </button>
+                      ) : (
+                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                          {st.name || 'Unnamed station'}
+                        </div>
+                      )}
                       <div className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                         {st.mac}
                       </div>

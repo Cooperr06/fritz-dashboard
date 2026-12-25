@@ -262,10 +262,11 @@ All endpoints live under `/api`. Responses are UTF-8 JSON (`application/json`) e
 | `POST` | `/api/auth/login` | Public | `200`, `400`, `401`, `403`, `429`, `502` | Live FRITZ!Box login & session cookie creation |
 | `GET` | `/api/auth/me` | Public | `200`, `401` | Current session identity check |
 | `POST` | `/api/auth/logout` | Required | `200`, `401` | Destroy session and clear cookie |
-| `GET` | `/api/overview` | Required | `200`, `401`, `500` | Overview KPIs, Wi-Fi summary, recent events, latest traffic/system |
+| `GET` | `/api/overview` | Required | `200`, `401`, `500` | Overview KPIs, Wi-Fi summary, recent events, latest traffic + recent `traffic.history` |
 | `GET` | `/api/internet?range=` | Required | `200`, `400`, `401`, `500` | Throughput series, daily volume, addressing, port mappings, WAN history |
 | `GET` | `/api/dsl?range=` | Required | `200`, `400`, `401`, `500` | DSL availability flag, sync/capacity, SNR/attenuation, error counters |
 | `GET` | `/api/network?range=` | Required | `200`, `400`, `401`, `500` | Mesh topology, hosts, presence history, LAN/DHCP stats, online/offline timeline |
+| `GET` | `/api/network/device?mac=` | Required | `200`, `400`, `401`, `404`, `500` | Single-device detail view (host, WLAN station, mesh uplink/children, port forwards, transitions) |
 | `GET` | `/api/wifi?range=` | Required | `200`, `400`, `401`, `500` | Radio cards, connected stations, associations over time |
 | `GET` | `/api/system?range=` | Required | `200`, `400`, `401`, `500` | Device/firmware, NTP, USB/NAS, collector health, `ecoStat` history |
 | `GET` | `/api/logs?category=&q=&limit=&offset=` | Required | `200`, `400`, `401`, `500` | Paginated, filterable, searchable reboot-surviving event log |

@@ -209,6 +209,11 @@ func (s *Store) migrate(ctx context.Context) error {
 			expires_at  INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions (expires_at);`,
+		`CREATE TABLE IF NOT EXISTS client_state (
+			mac        TEXT PRIMARY KEY,
+			first_seen INTEGER NOT NULL DEFAULT 0,
+			last_seen  INTEGER NOT NULL DEFAULT 0
+		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {

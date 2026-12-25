@@ -24,6 +24,7 @@ import {
 } from '../utils/format';
 import type { ThemeMode } from '../utils/theme';
 import { chartThemeTokens, EChart } from '../components/EChart';
+import type { RoutePath } from '../components/AppShell';
 import {
   Card,
   CardHeader,
@@ -37,9 +38,10 @@ interface InternetDslPageProps {
   range: TimeRange;
   theme: ThemeMode;
   revisions: StreamRevisions;
+  onNavigate: (path: RoutePath) => void;
 }
 
-export function InternetDslPage({ range, theme, revisions }: InternetDslPageProps) {
+export function InternetDslPage({ range, theme, revisions, onNavigate }: InternetDslPageProps) {
   const [internet, setInternet] = useState<InternetResponse | null>(null);
   const [dsl, setDsl] = useState<DslResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -733,7 +735,16 @@ export function InternetDslPage({ range, theme, revisions }: InternetDslPageProp
                       </td>
                       <td className="px-4 py-2.5 font-mono uppercase">{pm.protocol}</td>
                       <td className="px-4 py-2.5 font-mono tabular-nums">{pm.external_port}</td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums">{pm.internal_client}</td>
+                      <td className="px-4 py-2.5 font-mono tabular-nums">
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('/network')}
+                          className="cursor-pointer text-cyan-700 hover:underline dark:text-cyan-300"
+                          title="Open Network & Mesh"
+                        >
+                          {pm.internal_client}
+                        </button>
+                      </td>
                       <td className="px-4 py-2.5 font-mono tabular-nums">{pm.internal_port}</td>
                       <td className="px-5 py-2.5 font-mono text-slate-500 tabular-nums dark:text-slate-400">
                         {pm.lease_duration > 0 ? formatDuration(pm.lease_duration) : 'Permanent'}

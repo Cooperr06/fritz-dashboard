@@ -41,10 +41,11 @@ type Config struct {
 	SessionMaxTTL  time.Duration
 	CookieSecure   string
 
-	PollFastInterval   time.Duration
-	PollMediumInterval time.Duration
-	PollSlowInterval   time.Duration
-	PollRareInterval   time.Duration
+	PollFastInterval     time.Duration
+	PollFastIdleInterval time.Duration
+	PollMediumInterval   time.Duration
+	PollSlowInterval     time.Duration
+	PollRareInterval     time.Duration
 
 	RetentionRawDays        int
 	RetentionTrafficRawDays int
@@ -215,6 +216,10 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 	cfg.PollFastInterval = getDuration("POLL_FAST_INTERVAL", 10*time.Second)
 	if cfg.PollFastInterval <= 0 {
 		errs = append(errs, fmt.Errorf("POLL_FAST_INTERVAL: must be > 0, got %s", cfg.PollFastInterval))
+	}
+	cfg.PollFastIdleInterval = getDuration("POLL_FAST_IDLE_INTERVAL", 60*time.Second)
+	if cfg.PollFastIdleInterval <= 0 {
+		errs = append(errs, fmt.Errorf("POLL_FAST_IDLE_INTERVAL: must be > 0, got %s", cfg.PollFastIdleInterval))
 	}
 	cfg.PollMediumInterval = getDuration("POLL_MEDIUM_INTERVAL", 30*time.Second)
 	if cfg.PollMediumInterval <= 0 {

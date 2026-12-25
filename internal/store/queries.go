@@ -857,3 +857,169 @@ func escapeLike(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
 }
+
+// ClientState tracks persistent per-MAC first_seen / last_seen timestamps
+// updated only when a host is genuinely reported active by the FRITZ!Box.
+type ClientState struct {
+	MAC       string
+	FirstSeen int64
+	LastSeen  int64
+}
+
+// UpsertClientLastSeen records ts as last_seen for every active MAC (preserving
+// the earliest non-zero first_seen).
+func (s *Store) UpsertClientLastSeen(ctx context.Context, activeMACs []string, ts int64) error {
+	if len(activeMACs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO client_state (mac, first_seen, last_seen)
+		VALUES (?, ?, ?)
+		ON CONFLICT(mac) DO UPDATE SET
+			first_seen = CASE WHEN client_state.first_seen > 0 THEN client_state.first_seen ELSE excluded.first_seen END,
+			last_seen  = CASE WHEN excluded.last_seen > client_state.last_seen THEN excluded.last_seen ELSE client_state.last_seen END
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	seen := make(map[string]struct{}, len(activeMACs))
+	for _, mac := range activeMACs {
+		norm := strings.ToUpper(strings.TrimSpace(mac))
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		if _, err := stmt.ExecContext(ctx, norm, ts, ts); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// LoadClientStates returns all known client_state rows, backfilling any MAC
+// that only appears in client_events (online/offline transitions) without ever
+// reading legacy snapshot payloads.
+func (s *Store) LoadClientStates(ctx context.Context) (map[string]ClientState, error) {
+	out := make(map[string]ClientState)
+	rows, err := s.db.QueryContext(ctx, `SELECT mac, first_seen, last_seen FROM client_state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cs ClientState
+		if err := rows.Scan(&cs.MAC, &cs.FirstSeen, &cs.LastSeen); err != nil {
+			return nil, err
+		}
+		out[strings.ToUpper(cs.MAC)] = cs
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	evRows, err := s.db.QueryContext(ctx, `
+		SELECT UPPER(mac), MIN(ts), MAX(ts)
+		FROM client_events
+		WHERE event_type IN ('online', 'offline') AND mac != ''
+		GROUP BY UPPER(mac)
+	`)
+	if err != nil {
+		return out, nil
+	}
+	defer evRows.Close()
+	for evRows.Next() {
+		var mac string
+		var minTS, maxTS int64
+		if err := evRows.Scan(&mac, &minTS, &maxTS); err != nil {
+			continue
+		}
+		if _, exists := out[mac]; !exists {
+			out[mac] = ClientState{MAC: mac, FirstSeen: minTS, LastSeen: maxTS}
+		}
+	}
+	return out, nil
+}
+
+// GetClientEventsByMAC returns the newest transition events for a single MAC.
+func (s *Store) GetClientEventsByMAC(ctx context.Context, mac string, limit int) ([]ClientEvent, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT ts, mac, hostname, ip, event_type, details
+		FROM client_events
+		WHERE UPPER(mac) = UPPER(?)
+		ORDER BY ts DESC, id DESC
+		LIMIT ?
+	`, strings.TrimSpace(mac), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ClientEvent, 0)
+	for rows.Next() {
+		var ev ClientEvent
+		if err := rows.Scan(&ev.TS, &ev.MAC, &ev.Hostname, &ev.IP, &ev.EventType, &ev.Details); err != nil {
+			return nil, err
+		}
+		ev.Interface = ev.Details
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// GetRecentTrafficSamples returns the latest limit rows from traffic_samples
+// ordered oldest-to-newest for immediate chart hydration on page load/reload.
+func (s *Store) GetRecentTrafficSamples(ctx context.Context, limit int) ([]TrafficSample, error) {
+	if limit <= 0 {
+		limit = 60
+	}
+	if limit > 480 {
+		limit = 480
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT ts, down_bps, up_bps, mc_bps,
+		       prio_realtime_bps, prio_high_bps, prio_default_bps, prio_low_bps,
+		       max_down_bps, max_up_bps,
+		       bytes_received_total, bytes_sent_total,
+		       bytes_received_delta, bytes_sent_delta
+		FROM traffic_samples
+		ORDER BY ts DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var rev []TrafficSample
+	for rows.Next() {
+		var t TrafficSample
+		if err := rows.Scan(
+			&t.TS, &t.DownBPS, &t.UpBPS, &t.MCBPS,
+			&t.PrioRealtimeBPS, &t.PrioHighBPS, &t.PrioDefaultBPS, &t.PrioLowBPS,
+			&t.MaxDownBPS, &t.MaxUpBPS,
+			&t.BytesReceivedTotal, &t.BytesSentTotal,
+			&t.BytesReceivedDelta, &t.BytesSentDelta,
+		); err != nil {
+			return nil, err
+		}
+		rev = append(rev, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Reverse into ascending timestamp order.
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev, nil
+}

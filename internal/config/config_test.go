@@ -57,7 +57,7 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.CookieSecure != "auto" {
 		t.Fatalf("CookieSecure = %q", cfg.CookieSecure)
 	}
-	if cfg.PollFastInterval != 10*time.Second || cfg.PollMediumInterval != 30*time.Second ||
+	if cfg.PollFastInterval != 10*time.Second || cfg.PollFastIdleInterval != 60*time.Second || cfg.PollMediumInterval != 30*time.Second ||
 		cfg.PollSlowInterval != 60*time.Second || cfg.PollRareInterval != 300*time.Second {
 		t.Fatalf("unexpected poll intervals")
 	}
@@ -125,7 +125,8 @@ func TestLoadValidationErrors(t *testing.T) {
 		"bad fingerprint hex":   {"FRITZ_TLS_FINGERPRINT": strings.Repeat("z", 64)},
 		"idle exceeds max ttl":  {"SESSION_IDLE_TTL": "48h", "SESSION_MAX_TTL": "24h"},
 		"bad cookie secure":     {"COOKIE_SECURE": "maybe"},
-		"zero poll interval":    {"POLL_FAST_INTERVAL": "0s"},
+		"zero poll interval":      {"POLL_FAST_INTERVAL": "0s"},
+		"zero idle poll interval": {"POLL_FAST_IDLE_INTERVAL": "0s"},
 		"negative retention":    {"RETENTION_LOG_DAYS": "-1"},
 		"bad log level":         {"LOG_LEVEL": "trace"},
 		"bad bool":              {"FRITZ_ENABLE_WEBUI_METRICS": "nope"},

@@ -99,19 +99,28 @@ export function OverviewPage({
   const effectiveUpBps = latestTraffic?.up_bps ?? data?.traffic.up_bps ?? 0;
 
   const livePoints = useMemo<TrafficEventPayload[]>(() => {
-    if (trafficHistory.length > 0) return trafficHistory;
-    if (data?.traffic) {
-      return [
-        {
-          ts: data.traffic.ts,
-          down_bps: data.traffic.down_bps,
-          up_bps: data.traffic.up_bps,
-          mc_bps: data.traffic.mc_bps,
-          qos: data.traffic.qos,
-        },
-      ];
+    const byTS = new Map<number, TrafficEventPayload>();
+    for (const p of data?.traffic.history ?? []) {
+      if (Number.isFinite(p.ts) && p.ts > 0) {
+        byTS.set(p.ts, p);
+      }
     }
-    return [];
+    for (const p of trafficHistory) {
+      if (Number.isFinite(p.ts) && p.ts > 0) {
+        byTS.set(p.ts, p);
+      }
+    }
+    if (byTS.size === 0 && data?.traffic && data.traffic.ts > 0) {
+      byTS.set(data.traffic.ts, {
+        ts: data.traffic.ts,
+        down_bps: data.traffic.down_bps,
+        up_bps: data.traffic.up_bps,
+        mc_bps: data.traffic.mc_bps,
+        qos: data.traffic.qos,
+      });
+    }
+    const merged = Array.from(byTS.values()).sort((a, b) => a.ts - b.ts);
+    return merged.length > 120 ? merged.slice(merged.length - 120) : merged;
   }, [trafficHistory, data?.traffic]);
 
   const chartOption = useMemo<EChartsCoreOption>(() => {
@@ -332,83 +341,101 @@ export function OverviewPage({
       {/* 4 Hero Metric Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {/* 1. Internet Status */}
-        <Card className="p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
-              Internet Status
-            </span>
-            <Globe className="h-4 w-4 text-slate-400" />
-          </div>
-          <div className="mt-3 flex items-center gap-2.5">
-            <StatusPill tone={internetTone(data.internet.status)} dot>
-              {data.internet.status || 'Unknown'}
-            </StatusPill>
-          </div>
-          <div className="mt-3 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span className="truncate">{data.internet.provider || 'WAN Link'}</span>
-            <span className="shrink-0 font-mono tabular-nums">
-              Up {formatDuration(data.internet.uptime_seconds)}
-            </span>
-          </div>
+        <Card className="cursor-pointer p-5 transition hover:border-cyan-500/40" >
+          <button
+            type="button"
+            onClick={() => onNavigate('/internet')}
+            className="w-full cursor-pointer text-left"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                Internet Status
+              </span>
+              <Globe className="h-4 w-4 text-slate-400" />
+            </div>
+            <div className="mt-3 flex items-center gap-2.5">
+              <StatusPill tone={internetTone(data.internet.status)} dot>
+                {data.internet.status || 'Unknown'}
+              </StatusPill>
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span className="truncate">{data.internet.provider || 'WAN Link'}</span>
+              <span className="shrink-0 font-mono tabular-nums">
+                Up {formatDuration(data.internet.uptime_seconds)}
+              </span>
+            </div>
+          </button>
         </Card>
 
         {/* 2. Throughput & 24h Volume */}
-        <Card className="p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
-              Live Throughput
-            </span>
-            <Activity className="h-4 w-4 text-slate-400" />
-          </div>
-          <div className="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
-            <div className="inline-flex items-center gap-1 text-lg font-semibold text-cyan-600 tabular-nums dark:text-cyan-400">
-              <ArrowDown className="h-4 w-4" />
-              {formatBps(effectiveDownBps)}
+        <Card className="cursor-pointer p-5 transition hover:border-cyan-500/40">
+          <button
+            type="button"
+            onClick={() => onNavigate('/internet')}
+            className="w-full cursor-pointer text-left"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                Live Throughput
+              </span>
+              <Activity className="h-4 w-4 text-slate-400" />
             </div>
-            <div className="inline-flex items-center gap-1 text-lg font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
-              <ArrowUp className="h-4 w-4" />
-              {formatBps(effectiveUpBps)}
+            <div className="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <div className="inline-flex items-center gap-1 text-lg font-semibold text-cyan-600 tabular-nums dark:text-cyan-400">
+                <ArrowDown className="h-4 w-4" />
+                {formatBps(effectiveDownBps)}
+              </div>
+              <div className="inline-flex items-center gap-1 text-lg font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
+                <ArrowUp className="h-4 w-4" />
+                {formatBps(effectiveUpBps)}
+              </div>
             </div>
-          </div>
-          <div className="mt-3 flex items-center justify-between text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            <span>24h RX: {formatBytes(data.traffic.volume_24h_rx_bytes)}</span>
-            <span>TX: {formatBytes(data.traffic.volume_24h_tx_bytes)}</span>
-          </div>
+            <div className="mt-3 flex items-center justify-between text-xs text-slate-500 tabular-nums dark:text-slate-400">
+              <span>24h RX: {formatBytes(data.traffic.volume_24h_rx_bytes)}</span>
+              <span>TX: {formatBytes(data.traffic.volume_24h_tx_bytes)}</span>
+            </div>
+          </button>
         </Card>
 
         {/* 3. Active Clients */}
-        <Card className="p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
-              Active Clients
-            </span>
-            <Users className="h-4 w-4 text-slate-400" />
-          </div>
-          <div className="mt-2.5 text-2xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
-            {data.clients.total}
-          </div>
-          <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px] font-medium tabular-nums">
-            <span className="rounded bg-cyan-500/10 px-1.5 py-0.5 text-cyan-700 dark:text-cyan-300">
-              LAN {data.clients.lan}
-            </span>
-            <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
-              2.4G {data.clients.wifi_24}
-            </span>
-            <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
-              5G {data.clients.wifi_5}
-            </span>
-            {data.clients.wifi_6 > 0 ? (
-              <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
-                6G {data.clients.wifi_6}
+        <Card className="cursor-pointer p-5 transition hover:border-cyan-500/40">
+          <button
+            type="button"
+            onClick={() => onNavigate('/network')}
+            className="w-full cursor-pointer text-left"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                Active Clients
               </span>
-            ) : null}
-            <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">
-              Guest {data.clients.guest}
-            </span>
-            <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-              VPN {data.clients.vpn}
-            </span>
-          </div>
+              <Users className="h-4 w-4 text-slate-400" />
+            </div>
+            <div className="mt-2.5 text-2xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
+              {data.clients.total}
+            </div>
+            <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px] font-medium tabular-nums">
+              <span className="rounded bg-cyan-500/10 px-1.5 py-0.5 text-cyan-700 dark:text-cyan-300">
+                LAN {data.clients.lan}
+              </span>
+              <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
+                2.4G {data.clients.wifi_24}
+              </span>
+              <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
+                5G {data.clients.wifi_5}
+              </span>
+              {data.clients.wifi_6 > 0 ? (
+                <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
+                  6G {data.clients.wifi_6}
+                </span>
+              ) : null}
+              <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">
+                Guest {data.clients.guest}
+              </span>
+              <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                VPN {data.clients.vpn}
+              </span>
+            </div>
+          </button>
         </Card>
 
         {/* 4. DSL Sync & SNR or Box CPU/RAM/Temp Fallback */}
@@ -550,9 +577,11 @@ export function OverviewPage({
             ) : (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {data.wifi_summary.map((radio, idx) => (
-                  <div
+                  <button
+                    type="button"
                     key={`${radio.band}-${idx}`}
-                    className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-800 dark:bg-slate-800/40"
+                    onClick={() => onNavigate('/wifi')}
+                    className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-left transition hover:border-cyan-500/40 dark:border-slate-800 dark:bg-slate-800/40"
                   >
                     <div>
                       <div className="flex items-center gap-2">
@@ -573,7 +602,7 @@ export function OverviewPage({
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">clients</div>
                     </div>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
