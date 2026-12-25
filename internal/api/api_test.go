@@ -567,3 +567,96 @@ func TestRecoverMiddlewareAndDeviceDBError(t *testing.T) {
 		t.Fatalf("handleNetworkDevice on DB error = %d, want 500", rec2.Code)
 	}
 }
+
+type stubCollectorStatus struct {
+	health []collector.TierHealth
+	dsl    bool
+	eco    bool
+}
+
+func (s stubCollectorStatus) Health() []collector.TierHealth { return s.health }
+func (s stubCollectorStatus) DSLAvailable() bool             { return s.dsl }
+func (s stubCollectorStatus) EcoStatAvailable() bool         { return s.eco }
+
+func TestDIPTypedNilDependenciesAndCollectorStatusStub(t *testing.T) {
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "dip.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	var typedNilCol *collector.Collector
+	var typedNilHub *collector.Hub
+
+	// Typed-nil hub must normalize to nil and return 503 without panicking.
+	srvNil := NewServer(st, typedNilCol, typedNilHub, nil, nil, nil)
+	recStream := httptest.NewRecorder()
+	srvNil.handleStream(recStream, httptest.NewRequest(http.MethodGet, "/api/stream", nil))
+	if recStream.Code != http.StatusServiceUnavailable {
+		t.Fatalf("typed-nil hub /api/stream = %d, want 503", recStream.Code)
+	}
+	recSysNil := httptest.NewRecorder()
+	srvNil.handleSystem(recSysNil, httptest.NewRequest(http.MethodGet, "/api/system?range=24h", nil))
+	if recSysNil.Code != http.StatusOK {
+		t.Fatalf("typed-nil collector /api/system = %d, want 200 body=%s", recSysNil.Code, recSysNil.Body.String())
+	}
+
+	// Verify /api/healthz stays 200 even when auth is nil, while protected /api/overview fails closed (503).
+	recHealth := httptest.NewRecorder()
+	srvNil.Handler().ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/api/healthz", nil))
+	if recHealth.Code != http.StatusOK {
+		t.Fatalf("/api/healthz with nil auth = %d, want 200", recHealth.Code)
+	}
+	recOvNoAuth := httptest.NewRecorder()
+	srvNil.Handler().ServeHTTP(recOvNoAuth, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	if recOvNoAuth.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/api/overview with nil auth = %d, want 503", recOvNoAuth.Code)
+	}
+
+	// Lightweight CollectorStatus stub drives health and availability flags.
+	now := time.Now().Unix()
+	cpu := 33.5
+	_ = st.InsertBoxResourceSample(context.Background(), store.BoxResourceSample{TS: now, CPUPct: &cpu})
+	stubCol := stubCollectorStatus{
+		health: []collector.TierHealth{{Tier: "fast", IntervalSeconds: 10, Status: "ok"}},
+		dsl:    true,
+		eco:    false,
+	}
+	srvStub := NewServer(st, stubCol, typedNilHub, nil, nil, nil)
+
+	recSys := httptest.NewRecorder()
+	srvStub.handleSystem(recSys, httptest.NewRequest(http.MethodGet, "/api/system?range=24h", nil))
+	if recSys.Code != http.StatusOK {
+		t.Fatalf("stub /api/system = %d body=%s", recSys.Code, recSys.Body.String())
+	}
+	var sysResp struct {
+		Collectors []collector.TierHealth `json:"collectors"`
+		Resources  struct {
+			Available bool `json:"available"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal(recSys.Body.Bytes(), &sysResp); err != nil {
+		t.Fatalf("unmarshal /api/system: %v", err)
+	}
+	if len(sysResp.Collectors) != 1 || sysResp.Collectors[0].Tier != "fast" || sysResp.Collectors[0].Status != "ok" {
+		t.Fatalf("unexpected collectors health: %+v", sysResp.Collectors)
+	}
+	if sysResp.Resources.Available {
+		t.Fatalf("expected resources.available == false when CollectorStatus.EcoStatAvailable() is false")
+	}
+
+	recDSL := httptest.NewRecorder()
+	srvStub.handleDSL(recDSL, httptest.NewRequest(http.MethodGet, "/api/dsl?range=24h", nil))
+	if recDSL.Code != http.StatusOK {
+		t.Fatalf("stub /api/dsl = %d body=%s", recDSL.Code, recDSL.Body.String())
+	}
+	var dslResp struct {
+		Available bool `json:"available"`
+	}
+	if err := json.Unmarshal(recDSL.Body.Bytes(), &dslResp); err != nil {
+		t.Fatalf("unmarshal /api/dsl: %v", err)
+	}
+	if !dslResp.Available {
+		t.Fatalf("expected /api/dsl available == true from CollectorStatus stub")
+	}
+}

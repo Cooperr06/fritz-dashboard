@@ -50,12 +50,12 @@ fritz-dashboard/
 │   ├── implementation-plan.md
 │   └── ui-spec.md
 ├── internal/
-│   ├── api/            # HTTP router, handlers, SSE broker, static SPA serving
+│   ├── api/            # Modularized HTTP router, handlers, DIP interfaces, SSE broker, static SPA serving
 │   ├── auth/           # Session store, HMAC token hashing, middleware, login lockout
-│   ├── collector/      # 4-tier scheduler (fast/medium/slow/rare) & health tracker
+│   ├── collector/      # 4-tier scheduler (fast/medium/slow/rare), modularized tiers/diff/mesh, DIP interfaces & health tracker
 │   ├── config/         # Environment parsing & validation
 │   ├── fritz/          # TR-064 Digest SOAP, IGD, login_sid.lua, ecoStat, FetchPath SSRF guard
-│   ├── store/          # Pure-Go SQLite (WAL), migrations, rollups, dedup, retention pruning
+│   ├── store/          # Pure-Go SQLite (WAL), migrations, modularized domain queries, rollups, dedup, retention pruning
 │   └── web/
 │       ├── embed.go    # //go:embed all:dist
 │       └── dist/
@@ -73,7 +73,7 @@ fritz-dashboard/
         ├── components/     # Sidebar, TopBar, charts, cards, tables, Mesh SVG
         ├── pages/          # LoginView, DeviceDetailPage.tsx, and 6 dashboard views
         ├── types/          # TypeScript interfaces matching docs/ui-spec.md
-        └── utils/          # Formatters (rates, bytes, durations, dates), theme storage
+        └── utils/          # Formatters, theme storage, mesh layout (meshLayout.ts), and Vitest unit tests (*.test.ts)
 ```
 
 ---
@@ -89,10 +89,11 @@ Generate and commit `web/package-lock.json` on first setup, then run clean CI-eq
 cd web && npm install
 
 # Verification build
-npm ci && npx tsc --noEmit && npm run build
+npm ci && npm test && npx tsc --noEmit && npm run build
 ```
 
 Verify that:
+- `npm test` runs the Vitest unit test suite (`meshLayout.ts`, `format.ts`, `transitions.ts`, `api/client.ts`) and exits `0`.
 - `npx tsc --noEmit` exits `0` with zero type errors.
 - `npm run build` outputs bundled assets to `web/dist/`.
 
@@ -195,10 +196,10 @@ Create `.github/workflows/ci.yml` with all GitHub Actions pinned to verified com
 
 1. **`test` job (`ubuntu-24.04`):**
    - Check out repository.
-   - Set up **Node 26** (`npm ci && npx tsc --noEmit && npm run build` inside `web/`).
+   - Set up **Node 26** (`npm ci && npx tsc --noEmit && npm test && npm run build` inside `web/`).
    - Copy `web/dist/*` into `internal/web/dist/` while preserving `.gitkeep`.
    - Set up **Go 1.27**.
-   - Run `go vet ./...` and `go test -race -v ./...`.
+   - Check formatting with `test -z "$(gofmt -l cmd internal)"`, run `go vet ./...`, and run `go test -race -v ./...`.
 2. **`container-smoke` job (`ubuntu-24.04`, depends on `test`, runs on both `pull_request` and `push`):**
    - Build `fritz-dashboard:ci-smoke` locally with Docker Buildx and GitHub Actions cache (`load: true`, `push: false`).
    - Run with `--read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp`, writable `/data` volume, and `TZ=Europe/Berlin`.

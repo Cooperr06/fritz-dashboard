@@ -553,3 +553,166 @@ func TestPollSlowPreservesWLANFieldsOnTransientError(t *testing.T) {
 		}
 	}
 }
+
+type stubFritzClient struct {
+	om      fritz.OnlineMonitor
+	cnt     fritz.ByteCounters
+	wanInfo *fritz.WANInfo
+	dslInfo fritz.DSLInfo
+	dslErr  error
+}
+
+func (s *stubFritzClient) GetOnlineMonitor(context.Context) (fritz.OnlineMonitor, error) {
+	return s.om, nil
+}
+func (s *stubFritzClient) GetByteCounters(context.Context) (fritz.ByteCounters, error) {
+	return s.cnt, nil
+}
+func (s *stubFritzClient) GetWANInfo(context.Context) (*fritz.WANInfo, error) {
+	if s.wanInfo == nil {
+		return &fritz.WANInfo{Status: "Connected"}, nil
+	}
+	return s.wanInfo, nil
+}
+func (s *stubFritzClient) GetDSLMetrics(context.Context) (fritz.DSLInfo, error) {
+	return s.dslInfo, s.dslErr
+}
+func (s *stubFritzClient) GetWLANRadios(context.Context) ([]fritz.WLANRadio, error) {
+	return nil, nil
+}
+func (s *stubFritzClient) GetHostList(context.Context) ([]fritz.HostEntry, error) {
+	return nil, nil
+}
+func (s *stubFritzClient) GetMeshList(context.Context) (*fritz.MeshList, error) {
+	return nil, nil
+}
+func (s *stubFritzClient) GetLANAndDHCP(context.Context) (map[string]string, map[string]string, map[string]string, error) {
+	return nil, nil, nil, nil
+}
+func (s *stubFritzClient) GetDeviceSnapshot(context.Context) (*fritz.DeviceSnapshot, string, error) {
+	return &fritz.DeviceSnapshot{}, "", nil
+}
+func (s *stubFritzClient) GetTelephonyWithLocalTime(context.Context, string) *fritz.TelephonySnapshot {
+	return &fritz.TelephonySnapshot{}
+}
+func (s *stubFritzClient) GetHomeautoDevices(context.Context) ([]fritz.HomeautoDevice, bool, error) {
+	return nil, false, nil
+}
+
+type stubCollectorStore struct {
+	traffic   []store.TrafficSample
+	snapshots map[string][]byte
+}
+
+func (s *stubCollectorStore) LoadSnapshot(_ context.Context, key string) ([]byte, int64, bool, error) {
+	if s.snapshots == nil {
+		return nil, 0, false, nil
+	}
+	b, ok := s.snapshots[key]
+	return b, 0, ok, nil
+}
+func (s *stubCollectorStore) SaveSnapshot(_ context.Context, key string, payload []byte, _ int64) error {
+	if s.snapshots == nil {
+		s.snapshots = make(map[string][]byte)
+	}
+	cp := make([]byte, len(payload))
+	copy(cp, payload)
+	s.snapshots[key] = cp
+	return nil
+}
+func (s *stubCollectorStore) GetLatestTraffic(context.Context) (*store.TrafficSample, error) {
+	if len(s.traffic) == 0 {
+		return nil, nil
+	}
+	cp := s.traffic[len(s.traffic)-1]
+	return &cp, nil
+}
+func (s *stubCollectorStore) InsertTrafficSample(_ context.Context, t store.TrafficSample) error {
+	s.traffic = append(s.traffic, t)
+	return nil
+}
+func (s *stubCollectorStore) InsertDSLSample(context.Context, store.DSLSample) error { return nil }
+func (s *stubCollectorStore) InsertBoxResourceSample(context.Context, store.BoxResourceSample) error {
+	return nil
+}
+func (s *stubCollectorStore) InsertWANEvent(context.Context, store.WANEvent) error { return nil }
+func (s *stubCollectorStore) InsertWLANSamples(context.Context, []store.WLANSample) error {
+	return nil
+}
+func (s *stubCollectorStore) LoadClientStates(context.Context) (map[string]store.ClientState, error) {
+	return map[string]store.ClientState{}, nil
+}
+func (s *stubCollectorStore) UpsertClientLastSeen(context.Context, []string, int64) error {
+	return nil
+}
+func (s *stubCollectorStore) InsertClientPresenceSample(context.Context, store.ClientPresenceSample) error {
+	return nil
+}
+func (s *stubCollectorStore) InsertClientEvent(context.Context, store.ClientEvent) error {
+	return nil
+}
+func (s *stubCollectorStore) UpsertDeviceLogs(context.Context, []store.DeviceLogInput, int64) (int, error) {
+	return 0, nil
+}
+func (s *stubCollectorStore) ComputeRollups(context.Context, int64) error { return nil }
+func (s *stubCollectorStore) PruneRetention(context.Context, int64, store.RetentionConfig) error {
+	return nil
+}
+
+func TestDIPTypedNilEcoStatAndStubPollFast(t *testing.T) {
+	var typedNilEco *fritz.EcoStatClient
+	stubClient := &stubFritzClient{
+		om: fritz.OnlineMonitor{
+			DownBPS:        2048,
+			UpBPS:          512,
+			MulticastBPS:   128,
+			PrioDefaultBPS: 512,
+		},
+		cnt: fritz.ByteCounters{
+			BytesReceived: 5000,
+			BytesSent:     1500,
+		},
+		wanInfo: &fritz.WANInfo{
+			Status: "Connected",
+			IPv4:   "198.51.100.42",
+		},
+		dslErr: &fritz.SOAPFaultError{HTTPStatus: 404, UPnPErrorCode: 401},
+	}
+	stubStore := &stubCollectorStore{}
+	cfg := &config.Config{
+		PollFastInterval:     10 * time.Second,
+		PollFastIdleInterval: 60 * time.Second,
+		PollMediumInterval:   30 * time.Second,
+		PollSlowInterval:     60 * time.Second,
+		PollRareInterval:     300 * time.Second,
+	}
+
+	col := New(cfg, stubClient, typedNilEco, stubStore, NewHub(), nil)
+	if col.EcoStatAvailable() {
+		t.Fatalf("expected EcoStatAvailable() == false for typed-nil *fritz.EcoStatClient")
+	}
+
+	ctx := context.Background()
+	if degraded, err := col.pollMedium(ctx); err != nil || degraded {
+		t.Fatalf("pollMedium with typed-nil ecoStat: degraded=%v err=%v", degraded, err)
+	}
+	if _, ok := stubStore.snapshots["wan"]; !ok {
+		t.Fatalf("expected wan snapshot saved by stub store")
+	}
+
+	if degraded, err := col.pollFast(ctx); err != nil || degraded {
+		t.Fatalf("pollFast #1: degraded=%v err=%v", degraded, err)
+	}
+	stubClient.cnt.BytesReceived = 5750
+	stubClient.cnt.BytesSent = 1800
+	if degraded, err := col.pollFast(ctx); err != nil || degraded {
+		t.Fatalf("pollFast #2: degraded=%v err=%v", degraded, err)
+	}
+	if len(stubStore.traffic) != 2 {
+		t.Fatalf("expected 2 traffic samples, got %d", len(stubStore.traffic))
+	}
+	s2 := stubStore.traffic[1]
+	if s2.DownBPS != 2048 || s2.UpBPS != 512 || s2.BytesReceivedDelta != 750 || s2.BytesSentDelta != 300 {
+		t.Fatalf("unexpected second traffic sample from stub: %+v", s2)
+	}
+}

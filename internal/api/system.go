@@ -1,0 +1,214 @@
+package api
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"fritz-dashboard/internal/collector"
+	"fritz-dashboard/internal/fritz"
+	"fritz-dashboard/internal/store"
+)
+
+func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
+	rng, span, ok := parseRangeParam(r.URL.Query().Get("range"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid range parameter", "invalid_range")
+		return
+	}
+	ctx := r.Context()
+	now := time.Now().Unix()
+
+	var dev fritz.DeviceSnapshot
+	s.loadJSONSnapshot(ctx, "device", &dev)
+
+	collectors := []collector.TierHealth{}
+	if s.collector != nil {
+		collectors = s.collector.Health()
+	}
+
+	series, err := s.store.QueryResourceSeries(ctx, now-span, now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to query resource series", "internal_error")
+		return
+	}
+	if series == nil {
+		series = []store.BoxResourceSample{}
+	}
+	latestRes, err := s.store.GetLatestResource(ctx)
+	if err != nil {
+		s.log.Warn("failed to query latest resource sample", "err", err)
+	}
+	resAvail := s.ecoStatAvailable(latestRes, len(series) > 0, now)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"range": rng,
+		"device": map[string]any{
+			"model":            dev.Model,
+			"hardware_rev":     dev.HardwareRev,
+			"fritz_os":         dev.FritzOS,
+			"update_available": dev.UpdateAvailable,
+			"uptime_seconds":   dev.UptimeSeconds,
+		},
+		"time": map[string]any{
+			"local_time": dev.LocalTime,
+			"timezone":   dev.Timezone,
+			"ntp_server": dev.NTPServer,
+		},
+		"storage": map[string]any{
+			"nas_enabled": dev.NASEnabled,
+			"devices":     []map[string]any{},
+		},
+		"collectors": collectors,
+		"resources": map[string]any{
+			"available": resAvail,
+			"series":    series,
+		},
+	})
+}
+
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	cat := strings.ToLower(strings.TrimSpace(q.Get("category")))
+	if cat == "" {
+		cat = "all"
+	}
+	switch cat {
+	case "all", "internet", "system", "wifi", "telephony", "usb":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid category parameter", "invalid_category")
+		return
+	}
+
+	limit := 100
+	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+		n, err := strconv.Atoi(rawLim)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusBadRequest, "invalid limit parameter", "invalid_limit")
+			return
+		}
+		if n > 500 {
+			n = 500
+		}
+		limit = n
+	}
+
+	offset := 0
+	if rawOff := strings.TrimSpace(q.Get("offset")); rawOff != "" {
+		n, err := strconv.Atoi(rawOff)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "invalid offset parameter", "invalid_offset")
+			return
+		}
+		offset = n
+	}
+
+	entries, total, err := s.store.QueryDeviceLogs(r.Context(), cat, q.Get("q"), limit, offset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to query device logs", "internal_error")
+		return
+	}
+	if entries == nil {
+		entries = []store.DeviceLogRow{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total":   total,
+		"limit":   limit,
+		"offset":  offset,
+		"entries": entries,
+	})
+}
+
+func (s *Server) handleTelephony(w http.ResponseWriter, r *http.Request) {
+	var tel fritz.TelephonySnapshot
+	s.loadJSONSnapshot(r.Context(), "telephony", &tel)
+
+	numbers := make([]map[string]any, 0, len(tel.Numbers))
+	for _, n := range tel.Numbers {
+		numbers = append(numbers, map[string]any{
+			"number":   n.Number,
+			"provider": n.Provider,
+			"status":   n.Status,
+		})
+	}
+	handsets := tel.DECTHandsets
+	if handsets == nil {
+		handsets = []fritz.DECTHandset{}
+	}
+	tams := make([]map[string]any, 0, len(tel.TAM))
+	for _, t := range tel.TAM {
+		tams = append(tams, map[string]any{
+			"index":    t.Index,
+			"name":     t.Name,
+			"enabled":  t.Enabled,
+			"messages": t.Messages,
+		})
+	}
+	calls := make([]map[string]any, 0, len(tel.Calls))
+	for _, c := range tel.Calls {
+		callType := "in"
+		number := c.Caller
+		switch c.Type {
+		case 2, 10:
+			callType = "missed"
+		case 3, 11:
+			callType = "out"
+			number = c.Called
+			if number == "" {
+				number = c.CalledNumber
+			}
+		}
+		calls = append(calls, map[string]any{
+			"id":       c.ID,
+			"type":     callType,
+			"ts":       c.Timestamp,
+			"name":     c.Name,
+			"number":   number,
+			"duration": c.Duration,
+			"device":   c.Device,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available":     tel.Available,
+		"numbers":       numbers,
+		"dect_handsets": handsets,
+		"tam":           tams,
+		"calls":         calls,
+	})
+}
+
+func (s *Server) handleSmartHome(w http.ResponseWriter, r *http.Request) {
+	sh := collector.SmartHomeSnapshot{
+		Available: false,
+		Devices:   []fritz.HomeautoDevice{},
+	}
+	s.loadJSONSnapshot(r.Context(), "smarthome", &sh)
+	if sh.Devices == nil {
+		sh.Devices = []fritz.HomeautoDevice{}
+	}
+
+	devices := make([]map[string]any, 0, len(sh.Devices))
+	for _, d := range sh.Devices {
+		devices = append(devices, map[string]any{
+			"ain":           d.AIN,
+			"name":          d.Name,
+			"type":          d.Type,
+			"product_name":  d.ProductName,
+			"present":       d.Present,
+			"switch_state":  d.SwitchState,
+			"power_w":       d.PowerW,
+			"energy_kwh":    d.EnergyKWh,
+			"temp_c":        d.TempC,
+			"target_temp_c": d.TargetTempC,
+			"hkr_state":     d.HKRState,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available": sh.Available,
+		"devices":   devices,
+	})
+}

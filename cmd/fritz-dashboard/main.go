@@ -69,12 +69,14 @@ func main() {
 	webUI := fritz.NewWebUIClient(cfg.FritzWebUIURL, cfg.FritzTLSFingerprint, cfg.FritzTLSInsecureSkipVerify, 10*time.Second)
 
 	var ecoClient *fritz.EcoStatClient
+	var ecoProvider collector.EcoStatProvider
 	if cfg.FritzEnableWebUIMetrics {
 		ecoClient = fritz.NewEcoStatClient(webUI, cfg.FritzCollectorUser, cfg.FritzCollectorPass)
+		ecoProvider = ecoClient
 	}
 
 	hub := collector.NewHub()
-	col := collector.New(cfg, fritzClient, ecoClient, st, hub, logger)
+	col := collector.New(cfg, fritzClient, ecoProvider, st, hub, logger)
 	authMgr := auth.NewManager(cfg, st, webUI)
 	authMgr.SetLogger(logger)
 

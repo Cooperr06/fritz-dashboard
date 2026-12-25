@@ -82,6 +82,7 @@ Server-Sent Events on `GET /api/stream` require response buffering to be disable
 cd web
 npm ci
 npx tsc --noEmit
+npm test
 npm run build
 ```
 

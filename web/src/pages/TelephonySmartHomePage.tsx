@@ -360,6 +360,13 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
             {smartHome.devices.map((dev) => {
               const stateLower = dev.switch_state.toLowerCase();
               const isOn = stateLower === 'on' || stateLower === 'open' || stateLower === '1';
+              const productName = dev.product_name?.trim() ?? '';
+              const showProductName =
+                productName.length > 0 &&
+                productName.toLowerCase() !== dev.type.trim().toLowerCase() &&
+                productName.toLowerCase() !== dev.name.trim().toLowerCase();
+              const hkrState = dev.hkr_state?.trim() ?? '';
+              const hkrUpper = hkrState.toUpperCase();
               const hasMetrics =
                 dev.power_w !== null ||
                 dev.energy_kwh !== null ||
@@ -377,6 +384,12 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                         <span className="font-mono tabular-nums">{dev.ain}</span>
                         <span>·</span>
                         <span className="capitalize">{dev.type || 'Device'}</span>
+                        {showProductName ? (
+                          <>
+                            <span>·</span>
+                            <span className="truncate">{productName}</span>
+                          </>
+                        ) : null}
                       </div>
                     </div>
                     <StatusPill tone={dev.present ? 'emerald' : 'slate'} dot>
@@ -384,12 +397,20 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                     </StatusPill>
                   </div>
 
-                  {dev.switch_state ? (
-                    <div className="mt-3">
-                      <StatusPill tone={isOn ? 'cyan' : 'slate'}>
-                        <Power className="h-3 w-3" />
-                        State: {dev.switch_state}
-                      </StatusPill>
+                  {dev.switch_state || hkrState ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {dev.switch_state ? (
+                        <StatusPill tone={isOn ? 'cyan' : 'slate'}>
+                          <Power className="h-3 w-3" />
+                          State: {dev.switch_state}
+                        </StatusPill>
+                      ) : null}
+                      {hkrState ? (
+                        <StatusPill tone={hkrUpper === 'ON' ? 'amber' : 'slate'}>
+                          <Thermometer className="h-3 w-3" />
+                          Thermostat: {hkrUpper === 'ON' || hkrUpper === 'OFF' ? hkrUpper : hkrState}
+                        </StatusPill>
+                      ) : null}
                     </div>
                   ) : null}
 

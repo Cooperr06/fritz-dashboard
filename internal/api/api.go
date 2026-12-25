@@ -5,28 +5,50 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"runtime/debug"
 	"strings"
 	"time"
-
-	"fritz-dashboard/internal/auth"
-	"fritz-dashboard/internal/collector"
-	"fritz-dashboard/internal/store"
 )
 
 // Server wires HTTP routes, auth middleware, SSE streaming, and embedded SPA serving.
 type Server struct {
-	store     *store.Store
-	collector *collector.Collector
-	hub       *collector.Hub
-	auth      *auth.Manager
+	store     APIStore
+	collector CollectorStatus
+	hub       StreamHub
+	auth      SessionAuthenticator
 	distFS    fs.FS
 	log       *slog.Logger
 	handler   http.Handler
 }
 
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
 // NewServer constructs an api.Server with all routes and security middleware.
-func NewServer(st *store.Store, col *collector.Collector, hub *collector.Hub, authMgr *auth.Manager, distFS fs.FS, log *slog.Logger) *Server {
+func NewServer(st APIStore, col CollectorStatus, hub StreamHub, authMgr SessionAuthenticator, distFS fs.FS, log *slog.Logger) *Server {
+	if isNil(st) {
+		st = nil
+	}
+	if isNil(col) {
+		col = nil
+	}
+	if isNil(hub) {
+		hub = nil
+	}
+	if isNil(authMgr) {
+		authMgr = nil
+	}
 	if log == nil {
 		log = slog.Default()
 	}
@@ -43,9 +65,6 @@ func NewServer(st *store.Store, col *collector.Collector, hub *collector.Hub, au
 
 	// Public API endpoints (logout is idempotent and clears cookie even without a valid session).
 	root.HandleFunc("GET /api/healthz", s.handleHealthz)
-	root.HandleFunc("POST /api/auth/login", s.auth.HandleLogin)
-	root.HandleFunc("POST /api/auth/logout", s.auth.HandleLogout)
-	root.HandleFunc("GET /api/auth/me", s.auth.HandleMe)
 
 	// Strictly authenticated API routes.
 	protected := http.NewServeMux()
@@ -62,7 +81,16 @@ func NewServer(st *store.Store, col *collector.Collector, hub *collector.Hub, au
 	protected.HandleFunc("GET /api/stream", s.handleStream)
 	protected.HandleFunc("/", s.handleAPINotFound)
 
-	root.Handle("/api/", s.auth.RequireAuth(protected))
+	if s.auth != nil {
+		root.HandleFunc("POST /api/auth/login", s.auth.HandleLogin)
+		root.HandleFunc("POST /api/auth/logout", s.auth.HandleLogout)
+		root.HandleFunc("GET /api/auth/me", s.auth.HandleMe)
+		root.Handle("/api/", s.auth.RequireAuth(protected))
+	} else {
+		root.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+			writeError(w, http.StatusServiceUnavailable, "authentication unavailable", "auth_unavailable")
+		})
+	}
 
 	// Embedded SPA static files and client-side route fallback.
 	root.Handle("/", s.spaHandler())
