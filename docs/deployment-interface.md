@@ -12,7 +12,7 @@ This document defines the public container deployment contract for `fritz-dashbo
 | `FRITZ_TR064_PORT` | `49443` | No | Integer `1`–`65535`; HTTPS TR-064 port. |
 | `FRITZ_IGD_PORT` | `49000` | No | Integer `1`–`65535`; HTTP UPnP IGD/IGD2 port. |
 | `FRITZ_WEBUI_URL` | `http://<FRITZ_HOST>` | No | Valid `http://` or `https://` base URL for `login_sid.lua` and optional read-only `ecoStat` polling. |
-| `FRITZ_TLS_FINGERPRINT` | *(empty)* | No | Optional SHA-256 hex fingerprint of the FRITZ!Box TR-064 leaf certificate (recommended). When set, certificate pinning is enforced regardless of `FRITZ_TLS_INSECURE_SKIP_VERIFY`. |
+| `FRITZ_TLS_FINGERPRINT` | *(empty)* | No | Optional SHA-256 hex fingerprint of the FRITZ!Box leaf certificate (recommended). When set, certificate pinning is enforced for both TR-064 and HTTPS `FRITZ_WEBUI_URL` connections regardless of `FRITZ_TLS_INSECURE_SKIP_VERIFY`. Both ports must serve the same leaf certificate; rotating the router certificate affects both TR-064 and WebUI login/`ecoStat` until updated. |
 | `FRITZ_TLS_INSECURE_SKIP_VERIFY` | `true` | No | Boolean (`true`/`false`). Only takes effect when `FRITZ_TLS_FINGERPRINT` is empty. Set to `false` if using a trusted CA certificate. |
 | `FRITZ_COLLECTOR_USER` | *(empty)* | **Yes** | Non-empty FRITZ!Box username for background read-only polling. |
 | `FRITZ_COLLECTOR_PASS` | *(empty)* | **Yes** | Non-empty FRITZ!Box password for background polling. Never logged or exposed via API. |
@@ -145,10 +145,10 @@ Server-Sent Events require buffering to be disabled so `traffic` events and 25-s
    - Go to **System → FRITZ!Box Users** (`System → FRITZ!Box-Benutzer`).
    - Add a dedicated technical user with minimal read-only permissions needed for monitoring (no external internet access required).
    - Configure `FRITZ_COLLECTOR_USER` and `FRITZ_COLLECTOR_PASS` in `.env`.
-3. **Optional (recommended): Pin the TR-064 TLS certificate fingerprint:**
+3. **Optional (recommended): Pin the FRITZ!Box TLS certificate fingerprint:**
    Extract the SHA-256 leaf certificate fingerprint from your router:
    ```sh
    openssl s_client -connect fritz.box:49443 </dev/null 2>/dev/null \
      | openssl x509 -noout -fingerprint -sha256
    ```
-   Copy the SHA-256 hex value into `FRITZ_TLS_FINGERPRINT` in `.env` (re-check whenever the FRITZ!Box regenerates its certificate).
+   Copy the SHA-256 hex value into `FRITZ_TLS_FINGERPRINT` in `.env`. When `FRITZ_WEBUI_URL` uses `https://`, both TR-064 (`:49443`) and the HTTPS WebUI port must serve the same leaf certificate, and rotating the router certificate affects both TR-064 and WebUI login/`ecoStat` until `FRITZ_TLS_FINGERPRINT` is updated.
