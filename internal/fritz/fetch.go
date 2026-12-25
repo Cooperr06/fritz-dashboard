@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -233,9 +232,9 @@ func (c *TR064Client) FetchPath(ctx context.Context, rawPath string) ([]byte, er
 		return nil, fmt.Errorf("fritz: FetchPath HTTP %d for %s", resp.StatusCode, target.Path)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes))
+	data, err := readLimitedBody(resp.Body, maxFetchBytes, "FetchPath")
 	if err != nil {
-		return nil, fmt.Errorf("fritz: FetchPath read body: %w", err)
+		return nil, err
 	}
 	return data, nil
 }

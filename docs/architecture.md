@@ -193,8 +193,6 @@ CREATE TABLE IF NOT EXISTS wlan_samples (
     enabled         INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (ts, radio_index)
 );
-CREATE INDEX IF NOT EXISTS idx_wlan_samples_radio_ts
-    ON wlan_samples (radio_index, ts);
 
 -- 8. WAN IP/prefix/connection state transition events
 CREATE TABLE IF NOT EXISTS wan_events (
@@ -267,7 +265,7 @@ CREATE TABLE IF NOT EXISTS client_state (
 
 ### Rollups, Range Resolution & Retention
 
-- **Automatic Rollup Aggregation:** A background maintenance ticker aggregates completed 5-minute buckets from `traffic_samples` into `traffic_rollups_5m` (`INSERT OR REPLACE`), and completed 1-hour buckets from `traffic_rollups_5m` into `traffic_rollups_1h`.
+- **Automatic Rollup Aggregation:** A background maintenance ticker aggregates completed 5-minute buckets from `traffic_samples` into `traffic_rollups_5m` (`INSERT OR IGNORE`), and completed 1-hour buckets from `traffic_rollups_5m` into `traffic_rollups_1h` (`INSERT OR IGNORE`).
 - **Range-Resolution Selection:** Time-series query endpoints automatically choose the optimal source table:
   - Requested span `<= 24h`: query raw `traffic_samples`.
   - Requested span `> 24h` and `<= 14d`: query `traffic_rollups_5m` (falling back to raw `traffic_samples` if no rollup rows exist yet after a fresh install).
@@ -285,7 +283,7 @@ The collector runs four independent loops, each with its own context timeout and
 | **Fast** | Adaptive: `10s` active / `60s` idle (`POLL_FAST_IDLE_INTERVAL`) | `X_AVM-DE_GetOnlineMonitor` + IGD2 64-bit byte counters (`GetAddonInfos`) | `traffic_samples` + SSE `traffic` event |
 | **Medium** | `30s` | Optional `WANDSLInterfaceConfig`, WAN PPP/IP info, IPv6 address & prefix, DNS servers, DDNS, MyFRITZ, port mappings, IPv6 firewall status, optional WebUI `ecoStat` (CPU/RAM/temp) | `dsl_samples`, `box_resource_samples`, `wan_events`, `snapshots` + SSE `wan` / `dsl` / `resources` events |
 | **Slow** | `60s` | `WLANConfiguration:1..4` radios & associated stations, Hosts list (enriched with WLAN RSSI/speed/band), Mesh graph, LAN Ethernet stats, DHCP info | `client_presence_samples`, `wlan_samples`, `client_events`, `snapshots` + SSE `clients` / `wlan` events |
-| **Rare** | `300s` | DeviceInfo, FirmwareInfo, TimeInfo, StorageInfo, `DeviceLog`, Telephony (numbers, VoIP clients, DECT handsets, TAM, call list), Smart Home devices | `device_logs`, `snapshots` + SSE `device` / `logs` events |
+| **Rare** | `300s` | DeviceInfo, FirmwareInfo, TimeInfo, StorageInfo, `DeviceLog`, Telephony (numbers, DECT handsets, TAM, call list), Smart Home devices | `device_logs`, `snapshots` + SSE `device` / `logs` events |
 
 ### Key Collector Behaviors
 
@@ -333,15 +331,15 @@ sequenceDiagram
   - `FRITZ_ALLOWED_USERS` (optional comma-separated allowlist) — restricts login to specific router usernames when set.
 - **Immediate Router Logout:** After verifying the SID and rights, `logout=1&sid=<sid>` is called immediately so interactive dashboard logins never exhaust the FRITZ!Box's small concurrent WebUI session limit.
 - **Token Storage:** Only `hex(HMAC-SHA256(SESSION_SECRET, random32BToken))` is stored in `sessions`. The raw 32-byte token lives exclusively in the client cookie.
-- **Cookie Flags:** `fritz_dash_session` uses `HttpOnly`, `SameSite=Strict`, and `Path=/`. `Secure` is controlled by `COOKIE_SECURE=auto|true|false` (`auto` sets `Secure` when served over TLS or `X-Forwarded-Proto: https`).
-- **Rate Limiting & Brute-Force Protection:** A per-IP sliding-window limiter caps login attempts to **10 attempts per 5 minutes**. When the router itself returns a non-zero `<BlockTime>`, the delay is surfaced directly to the client.
+- **Cookie Flags:** `fritz_dash_session` uses `HttpOnly`, `SameSite=Strict`, and `Path=/`. `Secure` is controlled by `COOKIE_SECURE=auto|true|false` (`auto` sets `Secure` when served over direct TLS or when `X-Forwarded-Proto: https` arrives from a source matching `TRUSTED_PROXIES`).
+- **Rate Limiting & Brute-Force Protection:** A sliding-window failed-login limiter caps invalid attempts to **10 per IP per 5 minutes** and **30 globally per 5 minutes** (with a bounded map capped at **4,096 keys**). When the router itself returns a non-zero `<BlockTime>`, the delay is surfaced directly to the client.
 - **Expiration & Logout:** Sessions enforce both an **idle TTL** (updating `last_seen`) and a **maximum absolute TTL**. `POST /api/auth/logout` is idempotent: it deletes the row from `sessions` when present and always clears the cookie, even if the session is expired or missing.
 
 ## Security Boundaries
 
 1. **Zero Stored User Passwords:** Dashboard user credentials exist only in memory during the `login_sid.lua` handshake and are never persisted or logged. (The optional read-only collector service account used for TR-064/`ecoStat` is supplied via environment variables or mounted secrets.)
 2. **Compile-Time SOAP Allowlist:** The TR-064 and UPnP SOAP clients reject any `(serviceType, action)` tuple not present in an immutable compile-time map.
-3. **SSRF Protection (`FetchPath`):** Secondary XML/JSON paths returned by TR-064 (e.g., host list, mesh list, WLAN device list, call list) are fetched strictly through a guarded helper that validates the resolved hostname equals `FRITZ_HOST` and disables cross-host HTTP redirects.
+3. **SSRF Protection (`FetchPath`):** Secondary XML/JSON paths returned by TR-064 (e.g., host list, mesh list, WLAN device list, call list) are fetched strictly through a guarded helper that verifies the target host matches `FRITZ_HOST` (including briefly cached DNS-resolved IPs of `FRITZ_HOST`), validates scheme/port/no-downgrade rules, forbids userinfo, and allows at most **3** same-host redirects matching the same policy.
 4. **TLS Certificate Pinning (Optional):** `FRITZ_TLS_FINGERPRINT` enables SHA-256 leaf-certificate pinning for the FRITZ!Box's self-signed `:49443` HTTPS endpoint.
 5. **HTTP Response Security Headers:** All responses set:
    - `Content-Security-Policy` (restricting scripts, styles, connections, and framing to same-origin assets; inline theme bootstrap moved to `/theme-init.js`)

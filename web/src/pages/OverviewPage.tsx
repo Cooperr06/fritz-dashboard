@@ -461,6 +461,11 @@ export function OverviewPage({
               <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                 VPN {data.clients.vpn}
               </span>
+              {(data.clients.other ?? 0) > 0 ? (
+                <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  Other {data.clients.other}
+                </span>
+              ) : null}
             </div>
           </button>
         </Card>

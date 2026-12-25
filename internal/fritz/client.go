@@ -104,7 +104,7 @@ type WANInfo struct {
 	IPv6                string
 	IPv6Prefix          string
 	DNSIPv6             []string
-	IPv6FirewallEnabled bool
+	IPv6FirewallEnabled *bool
 	DDNSEnabled         bool
 	DDNSProvider        string
 	DDNSDomain          string
@@ -209,7 +209,8 @@ func (c *Client) GetWANInfo(ctx context.Context) (*WANInfo, error) {
 		}
 	}
 	if fw, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPv6Firewall1", svcIGD2IPv6FW, "GetFirewallStatus"); err == nil {
-		info.IPv6FirewallEnabled = parseBool(fw["NewFirewallEnabled"])
+		enabled := parseBool(fw["NewFirewallEnabled"])
+		info.IPv6FirewallEnabled = &enabled
 	}
 
 	if ddns, err := c.TR064.Call(ctx, "/upnp/control/x_remote", svcRemoteAccess, "GetDDNSInfo"); err == nil {
@@ -235,9 +236,7 @@ func (c *Client) GetWANInfo(ctx context.Context) (*WANInfo, error) {
 			pm, err := c.TR064.Call(ctx, ctrl, svc, "GetGenericPortMappingEntry",
 				SOAPArg{Name: "NewPortMappingIndex", Value: strconv.Itoa(i)})
 			if err != nil {
-				if IsUPnPError(err, 713) {
-					break
-				}
+				// Fault 713 indicates end of array; stop on any other error as well.
 				break
 			}
 			info.PortMappings = append(info.PortMappings, PortMapping{
@@ -357,12 +356,12 @@ type WLANRadio struct {
 	AutoChannel  bool         `json:"auto_channel"`
 	Standard     string       `json:"standard"`
 	Security     string       `json:"security"`
-	WidthMHz     int          `json:"width_mhz"`
+	WidthMHz     *int         `json:"width_mhz"`
 	NightControl bool         `json:"night_control"`
 	TXPackets    int64        `json:"tx_packets"`
 	RXPackets    int64        `json:"rx_packets"`
-	TXErrors     int64        `json:"tx_errors"`
-	RXErrors     int64        `json:"rx_errors"`
+	TXErrors     *int64       `json:"tx_errors"`
+	RXErrors     *int64       `json:"rx_errors"`
 	ClientCount  int          `json:"client_count"`
 	IsGuest      bool         `json:"is_guest"`
 	Stations     []WLANDevice `json:"stations,omitempty"`
@@ -600,6 +599,12 @@ func ResolveRouterLocation(localTimeStr string) *time.Location {
 
 // GetTelephony fetches optional telephony resources cleanly without failing when absent.
 func (c *Client) GetTelephony(ctx context.Context) *TelephonySnapshot {
+	return c.GetTelephonyWithLocalTime(ctx, "")
+}
+
+// GetTelephonyWithLocalTime fetches optional telephony resources using localTime
+// (from DeviceSnapshot.LocalTime) when provided to avoid duplicate Time:1#GetInfo calls.
+func (c *Client) GetTelephonyWithLocalTime(ctx context.Context, localTime string) *TelephonySnapshot {
 	snap := &TelephonySnapshot{
 		Numbers:      []VoIPNumber{},
 		DECTHandsets: []DECTHandset{},
@@ -608,7 +613,9 @@ func (c *Client) GetTelephony(ctx context.Context) *TelephonySnapshot {
 	}
 
 	loc := time.Local
-	if ti, err := c.TR064.Call(ctx, "/upnp/control/time", svcTime, "GetInfo"); err == nil {
+	if strings.TrimSpace(localTime) != "" {
+		loc = ResolveRouterLocation(localTime)
+	} else if ti, err := c.TR064.Call(ctx, "/upnp/control/time", svcTime, "GetInfo"); err == nil {
 		loc = ResolveRouterLocation(ti["NewCurrentLocalTime"])
 	}
 
@@ -628,9 +635,7 @@ func (c *Client) GetTelephony(ctx context.Context) *TelephonySnapshot {
 			entry, err := c.TR064.Call(ctx, "/upnp/control/x_dect", svcDECT, "GetGenericDectEntry",
 				SOAPArg{Name: "NewIndex", Value: strconv.Itoa(i)})
 			if err != nil {
-				if IsUPnPError(err, 713) {
-					break
-				}
+				// Fault 713 indicates end of array; stop on any other error as well.
 				break
 			}
 			status := "offline"
@@ -665,7 +670,8 @@ func (c *Client) GetTelephony(ctx context.Context) *TelephonySnapshot {
 }
 
 // GetHomeautoDevices iterates X_AVM-DE_Homeauto:1#GetGenericDeviceInfos until UPnP fault 713.
-// Fault 713 at index 0 cleanly returns (empty, true, nil) indicating zero devices paired.
+// Fault 713 at index 0 cleanly returns (empty, false, nil) indicating zero devices paired.
+// Non-713 errors at any index are returned so callers do not silently overwrite cached snapshots.
 func (c *Client) GetHomeautoDevices(ctx context.Context) ([]HomeautoDevice, bool, error) {
 	devices := make([]HomeautoDevice, 0)
 	for i := 0; i < 128; i++ {
@@ -676,10 +682,7 @@ func (c *Client) GetHomeautoDevices(ctx context.Context) ([]HomeautoDevice, bool
 				// Clean end of list (including empty list when i == 0).
 				return devices, len(devices) > 0, nil
 			}
-			if i == 0 {
-				return devices, false, err
-			}
-			return devices, len(devices) > 0, nil
+			return devices, len(devices) > 0, err
 		}
 		devices = append(devices, ParseHomeautoDevice(fields))
 	}

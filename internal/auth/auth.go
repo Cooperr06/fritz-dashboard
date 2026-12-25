@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -56,6 +58,7 @@ type Manager struct {
 	auth    Authenticator
 	limiter *RateLimiter
 	secret  []byte
+	log     *slog.Logger
 }
 
 // NewManager constructs a session manager.
@@ -66,6 +69,14 @@ func NewManager(cfg *config.Config, st *store.Store, verifier Authenticator) *Ma
 		auth:    verifier,
 		limiter: NewRateLimiter(10, 5*time.Minute),
 		secret:  []byte(cfg.SessionSecret),
+		log:     slog.Default(),
+	}
+}
+
+// SetLogger configures the structured logger used by Manager.
+func (m *Manager) SetLogger(log *slog.Logger) {
+	if log != nil {
+		m.log = log
 	}
 }
 
@@ -140,6 +151,12 @@ func (m *Manager) isAuthorized(username string, grantedRights []string) bool {
 
 // HandleLogin processes POST /api/auth/login.
 func (m *Manager) HandleLogin(w http.ResponseWriter, r *http.Request) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json", "unsupported_media_type", 0)
+		return
+	}
+
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -210,6 +227,7 @@ func (m *Manager) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		LastSeen:  now,
 		ExpiresAt: expiresAt,
 	}); err != nil {
+		m.log.Error("failed to create session", "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "failed to persist session", "internal_error", 0)
 		return
 	}
@@ -242,7 +260,9 @@ func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
 // HandleLogout processes POST /api/auth/logout idempotently with or without a valid cookie.
 func (m *Manager) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(CookieName); err == nil && c.Value != "" {
-		_ = m.store.DeleteSession(r.Context(), m.hashToken(c.Value))
+		if err := m.store.DeleteSession(r.Context(), m.hashToken(c.Value)); err != nil {
+			m.log.Warn("failed to delete session on logout", "err", err)
+		}
 	}
 	m.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -274,14 +294,20 @@ func (m *Manager) ValidateSession(ctx context.Context, rawToken string) bool {
 	}
 	tokenHash := m.hashToken(rawToken)
 	sess, err := m.store.GetSession(ctx, tokenHash)
-	if err != nil || sess == nil {
+	if err != nil {
+		m.log.Warn("failed to load session for validation", "err", err)
+		return false
+	}
+	if sess == nil {
 		return false
 	}
 	now := time.Now().Unix()
 	maxExpires := sess.CreatedAt + int64(m.cfg.SessionMaxTTL.Seconds())
 	idleExpires := sess.LastSeen + int64(m.cfg.SessionIdleTTL.Seconds())
 	if now >= sess.ExpiresAt || now >= maxExpires || now >= idleExpires {
-		_ = m.store.DeleteSession(ctx, tokenHash)
+		if err := m.store.DeleteSession(ctx, tokenHash); err != nil {
+			m.log.Warn("failed to delete expired session", "err", err)
+		}
 		return false
 	}
 	return true
@@ -294,15 +320,21 @@ func (m *Manager) authenticateRequest(r *http.Request) (*SessionInfo, error) {
 	}
 	tokenHash := m.hashToken(cookie.Value)
 	sess, err := m.store.GetSession(r.Context(), tokenHash)
-	if err != nil || sess == nil {
+	if err != nil {
+		m.log.Error("failed to query session", "err", err)
 		return nil, err
+	}
+	if sess == nil {
+		return nil, nil
 	}
 
 	now := time.Now().Unix()
 	maxExpires := sess.CreatedAt + int64(m.cfg.SessionMaxTTL.Seconds())
 	idleExpires := sess.LastSeen + int64(m.cfg.SessionIdleTTL.Seconds())
 	if now >= sess.ExpiresAt || now >= maxExpires || now >= idleExpires {
-		_ = m.store.DeleteSession(r.Context(), tokenHash)
+		if err := m.store.DeleteSession(r.Context(), tokenHash); err != nil {
+			m.log.Warn("failed to delete expired session", "err", err)
+		}
 		return nil, nil
 	}
 
@@ -312,9 +344,12 @@ func (m *Manager) authenticateRequest(r *http.Request) (*SessionInfo, error) {
 		if newExpires > maxExpires {
 			newExpires = maxExpires
 		}
-		_ = m.store.TouchSession(r.Context(), tokenHash, now, newExpires)
-		sess.LastSeen = now
-		sess.ExpiresAt = newExpires
+		if err := m.store.TouchSession(r.Context(), tokenHash, now, newExpires); err != nil {
+			m.log.Warn("failed to touch session", "err", err)
+		} else {
+			sess.LastSeen = now
+			sess.ExpiresAt = newExpires
+		}
 	}
 
 	var rights []string

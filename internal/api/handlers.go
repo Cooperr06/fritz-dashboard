@@ -15,10 +15,42 @@ import (
 
 func (s *Server) loadJSONSnapshot(ctx context.Context, key string, dst any) bool {
 	raw, _, ok, err := s.store.LoadSnapshot(ctx, key)
-	if err != nil || !ok || len(raw) == 0 {
+	if err != nil {
+		s.log.Warn("failed to load snapshot", "key", key, "err", err)
 		return false
 	}
-	return json.Unmarshal(raw, dst) == nil
+	if !ok || len(raw) == 0 {
+		return false
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		s.log.Warn("failed to decode snapshot", "key", key, "err", err)
+		return false
+	}
+	return true
+}
+
+type dslMetaPayload struct {
+	Available bool  `json:"available"`
+	CRCUp     int64 `json:"crc_up"`
+	FECUp     int64 `json:"fec_up"`
+	HECUp     int64 `json:"hec_up"`
+}
+
+func (s *Server) dslAvailability(ctx context.Context) (bool, dslMetaPayload) {
+	var meta dslMetaPayload
+	avail := s.loadJSONSnapshot(ctx, "dsl", &meta) && meta.Available
+	if s.collector != nil && s.collector.DSLAvailable() {
+		avail = true
+	}
+	return avail, meta
+}
+
+func (s *Server) ecoStatAvailable(latest *store.BoxResourceSample, hasSeries bool, now int64) bool {
+	fresh := latest != nil && (now-latest.TS) <= 600
+	if s.collector != nil {
+		return s.collector.EcoStatAvailable() && (fresh || hasSeries)
+	}
+	return fresh || hasSeries
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
@@ -31,9 +63,18 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	var wan collector.WANSnapshot
 	s.loadJSONSnapshot(ctx, "wan", &wan)
 
-	latestTraffic, _ := s.store.GetLatestTraffic(ctx)
-	recentTraffic, _ := s.store.GetRecentTrafficSamples(ctx, 60)
-	rx24h, tx24h, _ := s.store.GetVolume24h(ctx, now)
+	latestTraffic, err := s.store.GetLatestTraffic(ctx)
+	if err != nil {
+		s.log.Warn("failed to query latest traffic", "err", err)
+	}
+	recentTraffic, err := s.store.GetRecentTrafficSamples(ctx, 60)
+	if err != nil {
+		s.log.Warn("failed to query recent traffic", "err", err)
+	}
+	rx24h, tx24h, err := s.store.GetVolume24h(ctx, now)
+	if err != nil {
+		s.log.Warn("failed to query 24h traffic volume", "err", err)
+	}
 
 	historyOut := make([]map[string]any, 0, len(recentTraffic))
 	for _, sample := range recentTraffic {
@@ -83,7 +124,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	var hosts []collector.EnrichedHost
 	s.loadJSONSnapshot(ctx, "hosts", &hosts)
-	var cTotal, cLAN, c24, c5, c6, cWifiOther, cGuest, cVPN int
+	var cTotal, cLAN, c24, c5, c6, cWifiOther, cGuest, cVPN, cOther int
 	for _, h := range hosts {
 		if !h.Active {
 			continue
@@ -105,15 +146,15 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		case strings.EqualFold(h.Interface, "Wi-Fi"):
 			cWifiOther++
 		default:
-			cLAN++
+			cOther++
 		}
 	}
 
-	var dslMeta struct {
-		Available bool `json:"available"`
+	dslAvail, _ := s.dslAvailability(ctx)
+	latestDSL, err := s.store.GetLatestDSL(ctx)
+	if err != nil {
+		s.log.Warn("failed to query latest DSL sample", "err", err)
 	}
-	dslAvail := s.loadJSONSnapshot(ctx, "dsl", &dslMeta) && dslMeta.Available
-	latestDSL, _ := s.store.GetLatestDSL(ctx)
 	dslObj := map[string]any{
 		"available":      dslAvail,
 		"down_sync_kbps": int64(0),
@@ -128,12 +169,11 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		dslObj["snr_up_db"] = latestDSL.SNRUpDB
 	}
 
-	latestRes, _ := s.store.GetLatestResource(ctx)
-	ecoFresh := latestRes != nil && (now-latestRes.TS) <= 600
-	sysAvail := ecoFresh
-	if s.collector != nil {
-		sysAvail = s.collector.EcoStatAvailable() && ecoFresh
+	latestRes, err := s.store.GetLatestResource(ctx)
+	if err != nil {
+		s.log.Warn("failed to query latest resource sample", "err", err)
 	}
+	sysAvail := s.ecoStatAvailable(latestRes, false, now)
 	sysObj := map[string]any{
 		"available":   sysAvail,
 		"cpu_percent": nil,
@@ -162,7 +202,10 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	recentLogs, _, _ := s.store.QueryDeviceLogs(ctx, "all", "", 8, 0)
+	recentLogs, _, err := s.store.QueryDeviceLogs(ctx, "all", "", 8, 0)
+	if err != nil {
+		s.log.Warn("failed to query recent device logs", "err", err)
+	}
 	recentEvents := make([]map[string]any, 0, len(recentLogs))
 	for _, l := range recentLogs {
 		recentEvents = append(recentEvents, map[string]any{
@@ -172,7 +215,10 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	wanEvents, _ := s.store.GetRecentWANEvents(ctx, 8)
+	wanEvents, err := s.store.GetRecentWANEvents(ctx, 8)
+	if err != nil {
+		s.log.Warn("failed to query recent wan events", "err", err)
+	}
 	if wanEvents == nil {
 		wanEvents = []store.WANEvent{}
 	}
@@ -201,6 +247,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			"wifi_other": cWifiOther,
 			"guest":      cGuest,
 			"vpn":        cVPN,
+			"other":      cOther,
 		},
 		"dsl":                dslObj,
 		"system":             sysObj,
@@ -236,12 +283,11 @@ func (s *Server) handleInternet(w http.ResponseWriter, r *http.Request) {
 	if daily == nil {
 		daily = []store.DailyVolume{}
 	}
-	allWANHistory, _ := s.store.GetRecentWANEvents(ctx, 50)
-	wanHistory := make([]store.WANEvent, 0, len(allWANHistory))
-	for _, ev := range allWANHistory {
-		if ev.TS >= from {
-			wanHistory = append(wanHistory, ev)
-		}
+	wanHistory, err := s.store.GetWANEventsSince(ctx, from, 50)
+	if err != nil {
+		s.log.Warn("failed to query wan events", "err", err)
+		writeError(w, http.StatusInternalServerError, "failed to query wan history", "internal_error")
+		return
 	}
 
 	var wan collector.WANSnapshot
@@ -294,18 +340,12 @@ func (s *Server) handleDSL(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := time.Now().Unix()
 
-	var dslMeta struct {
-		Available bool  `json:"available"`
-		CRCUp     int64 `json:"crc_up"`
-		FECUp     int64 `json:"fec_up"`
-		HECUp     int64 `json:"hec_up"`
-	}
-	avail := s.loadJSONSnapshot(ctx, "dsl", &dslMeta) && dslMeta.Available
-	if s.collector != nil && s.collector.DSLAvailable() {
-		avail = true
-	}
+	avail, dslMeta := s.dslAvailability(ctx)
 
-	latest, _ := s.store.GetLatestDSL(ctx)
+	latest, err := s.store.GetLatestDSL(ctx)
+	if err != nil {
+		s.log.Warn("failed to query latest DSL sample", "err", err)
+	}
 	series, err := s.store.QueryDSLSeries(ctx, now-span, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to query DSL series", "internal_error")
@@ -402,7 +442,10 @@ func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 		hosts = []collector.EnrichedHost{}
 	}
 
-	transitions, _ := s.store.GetRecentClientEvents(ctx, 50)
+	transitions, err := s.store.GetRecentClientEvents(ctx, 50)
+	if err != nil {
+		s.log.Warn("failed to query recent client events", "err", err)
+	}
 	if transitions == nil {
 		transitions = []store.ClientEvent{}
 	}
@@ -520,10 +563,11 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	if series == nil {
 		series = []store.BoxResourceSample{}
 	}
-	resAvail := len(series) > 0
-	if s.collector != nil && s.collector.EcoStatAvailable() {
-		resAvail = true
+	latestRes, err := s.store.GetLatestResource(ctx)
+	if err != nil {
+		s.log.Warn("failed to query latest resource sample", "err", err)
 	}
+	resAvail := s.ecoStatAvailable(latestRes, len(series) > 0, now)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"range": rng,
@@ -679,12 +723,14 @@ func (s *Server) handleSmartHome(w http.ResponseWriter, r *http.Request) {
 			"ain":           d.AIN,
 			"name":          d.Name,
 			"type":          d.Type,
+			"product_name":  d.ProductName,
 			"present":       d.Present,
 			"switch_state":  d.SwitchState,
 			"power_w":       d.PowerW,
 			"energy_kwh":    d.EnergyKWh,
 			"temp_c":        d.TempC,
 			"target_temp_c": d.TargetTempC,
+			"hkr_state":     d.HKRState,
 		})
 	}
 
@@ -737,7 +783,12 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	transitions, _ := s.store.GetClientEventsByMAC(ctx, mac, 50)
+	transitions, err := s.store.GetClientEventsByMAC(ctx, mac, 50)
+	if err != nil {
+		s.log.Error("failed to query client events by mac", "mac", mac, "err", err)
+		writeError(w, http.StatusInternalServerError, "failed to query device history", "internal_error")
+		return
+	}
 	if transitions == nil {
 		transitions = []store.ClientEvent{}
 	}

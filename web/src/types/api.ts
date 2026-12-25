@@ -70,6 +70,7 @@ export interface OverviewResponse {
     wifi_other?: number;
     guest: number;
     vpn: number;
+    other?: number;
   };
   dsl: {
     available: boolean;
@@ -248,8 +249,8 @@ export interface NetworkResponse {
     }>;
     bytes_rx: number;
     bytes_tx: number;
-    errors_rx: number;
-    errors_tx: number;
+    errors_rx: number | null;
+    errors_tx: number | null;
   };
   dhcp: {
     enabled: boolean;
@@ -280,12 +281,12 @@ export interface WifiRadio {
   auto_channel: boolean;
   standard: string;
   security: string;
-  width_mhz: number;
+  width_mhz: number | null;
   night_control: boolean;
   tx_packets: number;
   rx_packets: number;
-  tx_errors: number;
-  rx_errors: number;
+  tx_errors: number | null;
+  rx_errors: number | null;
   client_count: number;
 }
 
@@ -411,12 +412,14 @@ export interface SmartHomeResponse {
     ain: string;
     name: string;
     type: string;
+    product_name?: string;
     present: boolean;
     switch_state: string;
     power_w: number | null;
     energy_kwh: number | null;
     temp_c: number | null;
     target_temp_c: number | null;
+    hkr_state?: string;
   }>;
 }
 

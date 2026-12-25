@@ -189,7 +189,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 	}
 
 	if v, ok := lookup("SESSION_SECRET"); ok {
-		cfg.SessionSecret = v
+		cfg.SessionSecret = strings.TrimSpace(v)
 	}
 	if cfg.SessionSecret == "" {
 		errs = append(errs, errors.New("SESSION_SECRET: required and must not be empty"))
@@ -197,7 +197,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		if len(cfg.SessionSecret) < 32 {
 			errs = append(errs, fmt.Errorf("SESSION_SECRET: must be at least 32 bytes long, got %d", len(cfg.SessionSecret)))
 		}
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.SessionSecret)), "change-me") {
+		if strings.HasPrefix(strings.ToLower(cfg.SessionSecret), "change-me") {
 			errs = append(errs, errors.New("SESSION_SECRET: must not use a placeholder starting with \"change-me\""))
 		}
 	}

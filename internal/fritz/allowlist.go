@@ -25,7 +25,7 @@ var allowedTR064 = map[string]map[string]struct{}{
 		"GetInfo": {},
 	},
 	"urn:dslforum-org:service:WANCommonInterfaceConfig:1": {
-		"GetCommonLinkProperties":  {},
+		"GetCommonLinkProperties":    {},
 		"X_AVM-DE_GetActiveProvider": {},
 		"X_AVM-DE_GetAddonInfos":     {},
 		"X_AVM-DE_GetOnlineMonitor":  {},
@@ -101,13 +101,13 @@ var allowedTR064 = map[string]map[string]struct{}{
 
 func wlanAllowedActions() map[string]struct{} {
 	return map[string]struct{}{
-		"GetInfo":                       {},
-		"GetChannelInfo":                {},
-		"GetPacketStatistics":           {},
-		"GetTotalAssociations":          {},
+		"GetInfo":                        {},
+		"GetChannelInfo":                 {},
+		"GetPacketStatistics":            {},
+		"GetTotalAssociations":           {},
 		"X_AVM-DE_GetWLANDeviceListPath": {},
-		"X_AVM-DE_GetWLANExtInfo":       {},
-		"X_AVM-DE_GetNightControl":      {},
+		"X_AVM-DE_GetWLANExtInfo":        {},
+		"X_AVM-DE_GetNightControl":       {},
 	}
 }
 

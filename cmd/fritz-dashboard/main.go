@@ -76,6 +76,7 @@ func main() {
 	hub := collector.NewHub()
 	col := collector.New(cfg, fritzClient, ecoClient, st, hub, logger)
 	authMgr := auth.NewManager(cfg, st, webUI)
+	authMgr.SetLogger(logger)
 
 	distFS, err := web.DistFS()
 	if err != nil {

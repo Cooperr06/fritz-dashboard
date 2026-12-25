@@ -7,6 +7,7 @@ import type { TimeRange, WifiResponse } from '../types/api';
 import { formatNumber, formatShortTime, normalizeBandLabel } from '../utils/format';
 import type { ThemeMode } from '../utils/theme';
 import { chartThemeTokens, EChart } from '../components/EChart';
+import { SignalBars } from '../components/SignalBars';
 import {
   Card,
   CardHeader,
@@ -21,29 +22,6 @@ interface WifiPageProps {
   theme: ThemeMode;
   revisions: StreamRevisions;
   onOpenDevice: (mac: string) => void;
-}
-
-function SignalBars({ percent }: { percent: number }) {
-  const clamped = Math.max(0, Math.min(100, percent));
-  const filled = clamped >= 80 ? 4 : clamped >= 55 ? 3 : clamped >= 30 ? 2 : clamped > 0 ? 1 : 0;
-  const activeColor =
-    filled >= 3
-      ? 'bg-emerald-500 dark:bg-emerald-400'
-      : filled === 2
-        ? 'bg-amber-500 dark:bg-amber-400'
-        : 'bg-rose-500 dark:bg-rose-400';
-
-  return (
-    <div className="inline-flex h-4 items-end gap-0.5" aria-hidden="true">
-      {[1, 2, 3, 4].map((bar) => (
-        <span
-          key={bar}
-          className={`w-1 rounded-xs ${bar <= filled ? activeColor : 'bg-slate-300 dark:bg-slate-700'}`}
-          style={{ height: `${bar * 3 + 3}px` }}
-        />
-      ))}
-    </div>
-  );
 }
 
 export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProps) {
@@ -261,7 +239,7 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
                   <dt className="text-slate-500 dark:text-slate-400">Standard / Width</dt>
                   <dd className="mt-0.5 font-mono text-slate-900 tabular-nums dark:text-slate-100">
                     {radio.standard || '—'}
-                    {radio.width_mhz > 0 ? ` · ${radio.width_mhz} MHz` : ''}
+                    {radio.width_mhz !== null && radio.width_mhz > 0 ? ` · ${radio.width_mhz} MHz` : ''}
                   </dd>
                 </div>
                 <div>
@@ -286,12 +264,14 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
                   <dt className="text-slate-500 dark:text-slate-400">TX / RX Errors</dt>
                   <dd
                     className={`mt-0.5 font-mono text-[11px] tabular-nums ${
-                      radio.tx_errors > 0 || radio.rx_errors > 0
+                      (radio.tx_errors ?? 0) > 0 || (radio.rx_errors ?? 0) > 0
                         ? 'text-amber-600 dark:text-amber-400'
                         : 'text-slate-700 dark:text-slate-300'
                     }`}
                   >
-                    {formatNumber(radio.tx_errors)} / {formatNumber(radio.rx_errors)}
+                    {radio.tx_errors === null && radio.rx_errors === null
+                      ? '—'
+                      : `${formatNumber(radio.tx_errors)} / ${formatNumber(radio.rx_errors)}`}
                   </dd>
                 </div>
               </dl>

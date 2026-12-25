@@ -21,6 +21,7 @@ import {
   formatShortTime,
   formatTimestamp,
 } from '../utils/format';
+import { getTransitionMeta } from '../utils/transitions';
 import type { ThemeMode } from '../utils/theme';
 import { chartThemeTokens, EChart } from '../components/EChart';
 import { MeshTopologySvg } from '../components/MeshTopologySvg';
@@ -372,7 +373,7 @@ export function NetworkMeshPage({
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">RX Errors</div>
                 <div
                   className={`mt-1 font-mono font-semibold tabular-nums ${
-                    data.lan.errors_rx > 0
+                    (data.lan.errors_rx ?? 0) > 0
                       ? 'text-rose-600 dark:text-rose-400'
                       : 'text-slate-900 dark:text-slate-100'
                   }`}
@@ -384,7 +385,7 @@ export function NetworkMeshPage({
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">TX Errors</div>
                 <div
                   className={`mt-1 font-mono font-semibold tabular-nums ${
-                    data.lan.errors_tx > 0
+                    (data.lan.errors_tx ?? 0) > 0
                       ? 'text-rose-600 dark:text-rose-400'
                       : 'text-slate-900 dark:text-slate-100'
                   }`}
@@ -631,29 +632,7 @@ export function NetworkMeshPage({
         ) : (
           <ul className="divide-y divide-slate-200 dark:divide-slate-800">
             {data.transitions.slice(0, 30).map((t, idx) => {
-              const lower = t.state.toLowerCase();
-              const isOnline = lower === 'online' || lower === 'connected';
-              const isOffline = lower === 'offline' || lower === 'disconnected';
-              const isIpChange = lower === 'ip_change';
-              const isIfaceChange = lower === 'iface_change';
-              const tone = isOnline
-                ? 'emerald'
-                : isOffline
-                  ? 'rose'
-                  : isIpChange
-                    ? 'cyan'
-                    : isIfaceChange
-                      ? 'amber'
-                      : 'slate';
-              const label = isOnline
-                ? 'Online'
-                : isOffline
-                  ? 'Offline'
-                  : isIpChange
-                    ? 'IP changed'
-                    : isIfaceChange
-                      ? 'Interface changed'
-                      : t.state;
+              const { tone, label } = getTransitionMeta(t.state);
               const showInterface =
                 Boolean(t.interface) &&
                 (!t.details ||

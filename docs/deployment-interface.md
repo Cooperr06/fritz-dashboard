@@ -17,7 +17,7 @@ This document defines the public container deployment contract for `fritz-dashbo
 | `FRITZ_COLLECTOR_USER` | *(empty)* | **Yes** | Non-empty FRITZ!Box username for background read-only polling. |
 | `FRITZ_COLLECTOR_PASS` | *(empty)* | **Yes** | Non-empty FRITZ!Box password for background polling. Never logged or exposed via API. |
 | `FRITZ_ENABLE_WEBUI_METRICS` | `true` | No | Boolean. Enables optional read-only `data.lua?page=ecoStat` polling for CPU, RAM, and temperature metrics. |
-| `FRITZ_REQUIRED_RIGHTS` | `BoxAdmin,App` | No | Comma-separated AVM user rights required to sign in to the UI. Set empty to allow any valid FRITZ!Box user (not recommended). |
+| `FRITZ_REQUIRED_RIGHTS` | `BoxAdmin,App` | No | Comma-separated AVM user rights with **any-of** semantics: a user must hold **at least one** listed right to sign in to the UI. Set empty to allow any valid FRITZ!Box user (not recommended). |
 | `FRITZ_ALLOWED_USERS` | *(empty)* | No | Optional comma-separated username allowlist for UI login. Empty means any user meeting `FRITZ_REQUIRED_RIGHTS`. |
 | `SESSION_SECRET` | *(empty)* | **Yes** | Secret key for HMAC-hashing session tokens. Minimum `32` characters; placeholder values (e.g., `change-me...`) are rejected at startup. Generate with `openssl rand -hex 32`. |
 | `SESSION_IDLE_TTL` | `12h` | No | Go duration (`> 0`). Sliding idle timeout for authenticated sessions; must not exceed `SESSION_MAX_TTL`. |
@@ -131,7 +131,7 @@ Server-Sent Events require buffering to be disabled so `traffic` events and 25-s
 
 ### Forwarded Protocol & Cookies
 
-- Forward `X-Forwarded-Proto: https` when terminating TLS at the reverse proxy and using `COOKIE_SECURE=auto`.
+- Forward `X-Forwarded-Proto: https` when terminating TLS at the reverse proxy and using `COOKIE_SECURE=auto`, **and** configure `TRUSTED_PROXIES` with the reverse proxy's IP or CIDR (otherwise `X-Forwarded-Proto` is ignored).
 - For HTTPS-only deployments, explicitly setting `COOKIE_SECURE=true` is recommended so session cookies are never sent over plaintext HTTP.
 
 ---

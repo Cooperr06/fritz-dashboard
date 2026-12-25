@@ -236,10 +236,21 @@ func buildSOAPEnvelope(serviceType, action string, args []SOAPArg) []byte {
 	return []byte(b.String())
 }
 
-func parseSOAPResponse(resp *http.Response, action string) (map[string]string, error) {
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSOAPResponseBytes))
+func readLimitedBody(r io.Reader, maxBytes int64, label string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("fritz: read SOAP response: %w", err)
+		return nil, fmt.Errorf("fritz: read %s response: %w", label, err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("fritz: %s response exceeds limit of %d bytes", label, maxBytes)
+	}
+	return data, nil
+}
+
+func parseSOAPResponse(resp *http.Response, action string) (map[string]string, error) {
+	data, err := readLimitedBody(resp.Body, maxSOAPResponseBytes, "SOAP")
+	if err != nil {
+		return nil, err
 	}
 
 	if fault := extractSOAPFault(data, resp.StatusCode); fault != nil {

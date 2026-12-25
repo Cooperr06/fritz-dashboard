@@ -112,10 +112,16 @@ func (s *Store) PruneRetention(ctx context.Context, now int64, cfg RetentionConf
 		{`DELETE FROM device_logs WHERE ts < ?`, now - int64(cfg.LogDays)*day},
 		{`DELETE FROM sessions WHERE expires_at < ?`, now},
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	for _, d := range deletes {
-		if _, err := s.db.ExecContext(ctx, d.query, d.arg); err != nil {
+		if _, err := tx.ExecContext(ctx, d.query, d.arg); err != nil {
 			return fmt.Errorf("store: prune %q: %w", d.query, err)
 		}
 	}
-	return nil
+	return tx.Commit()
 }

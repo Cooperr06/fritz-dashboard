@@ -169,9 +169,9 @@ export function InternetDslPage({ range, theme, revisions, onNavigate }: Interne
     const tokens = chartThemeTokens(theme);
     const items = internet?.daily_volume ?? [];
     const maxBytes = items.reduce((acc, d) => Math.max(acc, d.rx_bytes, d.tx_bytes), 1024 * 1024);
-    const useGb = maxBytes >= 1024 ** 3;
-    const divisor = useGb ? 1024 ** 3 : 1024 ** 2;
-    const unit = useGb ? 'GB' : 'MB';
+    const useGib = maxBytes >= 1024 ** 3;
+    const divisor = useGib ? 1024 ** 3 : 1024 ** 2;
+    const unit = useGib ? 'GiB' : 'MiB';
 
     return {
       grid: { top: 36, right: 20, bottom: 32, left: 60 },

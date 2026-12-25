@@ -162,6 +162,7 @@ func TestHandleLoginChargesOnlyInvalidCredentials(t *testing.T) {
 
 	for i := 0; i < 5; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"ok"}`))
+		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = "192.0.2.10:1234"
 		rec := httptest.NewRecorder()
 		mgr.HandleLogin(rec, req)
@@ -170,8 +171,19 @@ func TestHandleLoginChargesOnlyInvalidCredentials(t *testing.T) {
 		}
 	}
 
+	// Non-JSON Content-Type must be rejected with 415 (login CSRF protection).
+	csrfReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`username=admin&password=ok`))
+	csrfReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	csrfReq.RemoteAddr = "192.0.2.10:1234"
+	csrfRec := httptest.NewRecorder()
+	mgr.HandleLogin(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("non-JSON login returned %d, want 415", csrfRec.Code)
+	}
+
 	for i := 0; i < 2; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"bad"}`))
+		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = "192.0.2.10:1234"
 		rec := httptest.NewRecorder()
 		mgr.HandleLogin(rec, req)
@@ -181,6 +193,7 @@ func TestHandleLoginChargesOnlyInvalidCredentials(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"ok"}`))
+	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "192.0.2.10:1234"
 	rec := httptest.NewRecorder()
 	mgr.HandleLogin(rec, req)

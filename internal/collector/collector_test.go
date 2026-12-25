@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -180,7 +181,7 @@ func TestAdaptiveFastTierSwitchesOnSubscriber(t *testing.T) {
 
 	hub := NewHub()
 	cfg := &config.Config{
-		PollFastInterval:     60 * time.Millisecond,
+		PollFastInterval:     50 * time.Millisecond,
 		PollFastIdleInterval: 5 * time.Second,
 		PollMediumInterval:   time.Hour,
 		PollSlowInterval:     time.Hour,
@@ -198,13 +199,21 @@ func TestAdaptiveFastTierSwitchesOnSubscriber(t *testing.T) {
 
 	col.startAdaptiveFastTier(ctx)
 
-	time.Sleep(150 * time.Millisecond)
+	// Wait for the initial idle poll to complete.
+	deadline := time.Now().Add(2 * time.Second)
+	for hits.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("idle hits = %d, want 1", got)
 	}
 
 	_, unsub := hub.Subscribe()
-	time.Sleep(170 * time.Millisecond)
+	// Poll until at least 3 total hits occur under the accelerated interval.
+	accelDeadline := time.Now().Add(2 * time.Second)
+	for hits.Load() < 3 && time.Now().Before(accelDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	unsub()
 	if got := hits.Load(); got < 3 {
 		t.Fatalf("expected accelerated polls from actual startAdaptiveFastTier while subscribed, got %d", got)
@@ -237,11 +246,18 @@ func TestDiffHostsVanishedActiveAndParseInt64Safe(t *testing.T) {
 	col.diffHosts(ctx, 1000, map[string]EnrichedHost{
 		"02:00:00:00:00:11": {MAC: "02:00:00:00:00:11", Name: "vanisher", IP: "192.0.2.11", Active: true, Interface: "Wi-Fi"},
 		"02:00:00:00:00:12": {MAC: "02:00:00:00:00:12", Name: "dormant", IP: "192.0.2.12", Active: false, Interface: "LAN"},
-	}, &degraded)
+	}, false, &degraded)
 	// Vanish active host; change IP on inactive host (must NOT emit ip_change).
 	col.diffHosts(ctx, 1060, map[string]EnrichedHost{
 		"02:00:00:00:00:12": {MAC: "02:00:00:00:00:12", Name: "dormant", IP: "192.0.2.99", Active: false, Interface: "LAN"},
-	}, &degraded)
+	}, false, &degraded)
+	// When skipIfaceChange is true, interface flip must NOT emit iface_change.
+	col.diffHosts(ctx, 1120, map[string]EnrichedHost{
+		"02:00:00:00:00:12": {MAC: "02:00:00:00:00:12", Name: "dormant", IP: "192.0.2.99", Active: true, Interface: "Wi-Fi"},
+	}, false, &degraded)
+	col.diffHosts(ctx, 1180, map[string]EnrichedHost{
+		"02:00:00:00:00:12": {MAC: "02:00:00:00:00:12", Name: "dormant", IP: "192.0.2.99", Active: true, Interface: "Other"},
+	}, true, &degraded)
 
 	if degraded {
 		t.Fatalf("unexpected degraded flag")
@@ -250,8 +266,13 @@ func TestDiffHostsVanishedActiveAndParseInt64Safe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRecentClientEvents: %v", err)
 	}
-	if len(evs) != 1 || evs[0].MAC != "02:00:00:00:00:11" || evs[0].EventType != "offline" {
-		t.Fatalf("expected single offline event for vanished active host, got %+v", evs)
+	if len(evs) != 2 {
+		t.Fatalf("expected 2 events (offline + online, no bogus iface_change), got %+v", evs)
+	}
+	for _, ev := range evs {
+		if ev.EventType == "iface_change" {
+			t.Fatalf("unexpected iface_change event when skipIfaceChange=true: %+v", ev)
+		}
 	}
 
 	if got := parseInt64Safe("1000 Mbit/s"); got != 1000 {
@@ -262,5 +283,273 @@ func TestDiffHostsVanishedActiveAndParseInt64Safe(t *testing.T) {
 	}
 	if got := parseInt64Safe(fmt.Sprintf("%d", 42)); got != 42 {
 		t.Fatalf("unexpected parse result: %d", got)
+	}
+}
+
+func TestPollFastPreservesTotalsOnByteCounterError(t *testing.T) {
+	var failCounters atomic.Bool
+	var rxTotal atomic.Int64
+	rxTotal.Store(1000)
+	var txTotal atomic.Int64
+	txTotal.Store(500)
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sa := r.Header.Get("SOAPAction")
+		if strings.Contains(sa, "X_AVM-DE_GetOnlineMonitor") {
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:X_AVM-DE_GetOnlineMonitorResponse xmlns:u="urn:test"><Newds_current_bps>1000</Newds_current_bps><Newus_current_bps>500</Newus_current_bps></u:X_AVM-DE_GetOnlineMonitorResponse></s:Body></s:Envelope>`))
+			return
+		}
+		if failCounters.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintf(w, `<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:X_AVM-DE_GetAddonInfosResponse xmlns:u="urn:test"><NewX_AVM_DE_TotalBytesReceived64>%d</NewX_AVM_DE_TotalBytesReceived64><NewX_AVM_DE_TotalBytesSent64>%d</NewX_AVM_DE_TotalBytesSent64></u:X_AVM-DE_GetAddonInfosResponse></s:Body></s:Envelope>`, rxTotal.Load(), txTotal.Load())
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+	tr := fritz.NewTR064Client(u.Hostname(), port, "u", "p", "", true, 2*time.Second)
+	igd := fritz.NewIGDClient(u.Hostname(), port, 2*time.Second)
+	client := fritz.NewClient(tr, igd)
+
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "fast.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	cfg := &config.Config{
+		PollFastInterval:     10 * time.Second,
+		PollFastIdleInterval: 60 * time.Second,
+		PollMediumInterval:   30 * time.Second,
+		PollSlowInterval:     60 * time.Second,
+		PollRareInterval:     300 * time.Second,
+	}
+	col := New(cfg, client, nil, st, NewHub(), nil)
+	ctx := context.Background()
+
+	// Poll 1: baseline totals recorded (delta 0).
+	degraded, err := col.pollFast(ctx)
+	if err != nil || degraded {
+		t.Fatalf("poll 1: degraded=%v err=%v", degraded, err)
+	}
+
+	// Poll 2: byte counters fail -> degraded=true, totals preserved, deltas 0.
+	failCounters.Store(true)
+	degraded, err = col.pollFast(ctx)
+	if err != nil || !degraded {
+		t.Fatalf("poll 2: want degraded=true err=nil, got degraded=%v err=%v", degraded, err)
+	}
+	s2, err := st.GetLatestTraffic(ctx)
+	if err != nil || s2 == nil {
+		t.Fatalf("GetLatestTraffic after poll 2: s=%+v err=%v", s2, err)
+	}
+	if s2.BytesReceivedTotal != 1000 || s2.BytesSentTotal != 500 || s2.BytesReceivedDelta != 0 || s2.BytesSentDelta != 0 {
+		t.Fatalf("poll 2 sample corrupted totals/deltas: %+v", s2)
+	}
+
+	// Poll 3: counters recover at +300/+120 -> deltas must equal true accumulated diff.
+	failCounters.Store(false)
+	rxTotal.Store(1300)
+	txTotal.Store(620)
+	degraded, err = col.pollFast(ctx)
+	if err != nil || degraded {
+		t.Fatalf("poll 3: degraded=%v err=%v", degraded, err)
+	}
+	s3, err := st.GetLatestTraffic(ctx)
+	if err != nil || s3 == nil {
+		t.Fatalf("GetLatestTraffic after poll 3: s=%+v err=%v", s3, err)
+	}
+	if s3.BytesReceivedTotal != 1300 || s3.BytesSentTotal != 620 || s3.BytesReceivedDelta != 300 || s3.BytesSentDelta != 120 {
+		t.Fatalf("poll 3 sample unexpected totals/deltas: %+v", s3)
+	}
+}
+
+func TestPollMediumEcoStatThreeConsecutiveErrors(t *testing.T) {
+	var failEco atomic.Bool
+	wuiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/login_sid.lua" {
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(`<SessionInfo><SID>0000000000000000</SID><Challenge>12345678</Challenge><BlockTime>0</BlockTime></SessionInfo>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<SessionInfo><SID>sid-test</SID><BlockTime>0</BlockTime></SessionInfo>`))
+			return
+		}
+		if r.URL.Path == "/data.lua" {
+			if failEco.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"cpuutil":{"series":[[25,20]]},"ramusage":{"series":[[40],[20],[40]]}}}`))
+		}
+	}))
+	defer wuiSrv.Close()
+
+	// Minimal TR-064/IGD server returning valid WAN status and unsupported DSL so pollMedium reaches ecoStat.
+	trSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sa := r.Header.Get("SOAPAction")
+		if strings.Contains(sa, "WANPPPConnection:1#GetInfo") || strings.Contains(sa, "WANIPConnection:1#GetInfo") {
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:GetInfoResponse xmlns:u="urn:test"><NewConnectionStatus>Connected</NewConnectionStatus><NewExternalIPAddress>198.51.100.1</NewExternalIPAddress></u:GetInfoResponse></s:Body></s:Envelope>`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><detail><UPnPError><errorCode>401</errorCode><errorDescription>Invalid Action</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>`))
+	}))
+	defer trSrv.Close()
+
+	tu, _ := url.Parse(trSrv.URL)
+	tport, _ := strconv.Atoi(tu.Port())
+	tr := fritz.NewTR064Client(tu.Hostname(), tport, "u", "p", "", true, 2*time.Second)
+	igd := fritz.NewIGDClient(tu.Hostname(), tport, 2*time.Second)
+	client := fritz.NewClient(tr, igd)
+	eco := fritz.NewEcoStatClient(fritz.NewWebUIClient(wuiSrv.URL, "", true, 2*time.Second), "u", "p")
+
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "med.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	cfg := &config.Config{
+		PollFastInterval:     10 * time.Second,
+		PollFastIdleInterval: 60 * time.Second,
+		PollMediumInterval:   30 * time.Second,
+		PollSlowInterval:     60 * time.Second,
+		PollRareInterval:     300 * time.Second,
+	}
+	col := New(cfg, client, eco, st, NewHub(), nil)
+	ctx := context.Background()
+
+	// Initial success keeps ecoAvail true.
+	if _, err := col.pollMedium(ctx); err != nil {
+		t.Fatalf("pollMedium initial err: %v", err)
+	}
+	if !col.EcoStatAvailable() {
+		t.Fatalf("expected ecoAvail=true after initial success")
+	}
+
+	// First two transient errors mark degraded=true but keep ecoAvail=true.
+	failEco.Store(true)
+	for i := 1; i <= 2; i++ {
+		degraded, err := col.pollMedium(ctx)
+		if err != nil || !degraded {
+			t.Fatalf("transient err %d: want degraded=true err=nil, got degraded=%v err=%v", i, degraded, err)
+		}
+		if !col.EcoStatAvailable() {
+			t.Fatalf("transient err %d: ecoAvail flipped false too early", i)
+		}
+	}
+
+	// Third consecutive transient error flips ecoAvail=false.
+	degraded, err := col.pollMedium(ctx)
+	if err != nil || !degraded {
+		t.Fatalf("transient err 3: want degraded=true err=nil, got degraded=%v err=%v", degraded, err)
+	}
+	if col.EcoStatAvailable() {
+		t.Fatalf("expected ecoAvail=false after 3 consecutive transient errors")
+	}
+
+	// Recovery resets error counter and restores ecoAvail=true.
+	failEco.Store(false)
+	if _, err := col.pollMedium(ctx); err != nil {
+		t.Fatalf("recovery pollMedium err: %v", err)
+	}
+	if !col.EcoStatAvailable() {
+		t.Fatalf("expected ecoAvail=true after recovery")
+	}
+}
+
+func TestPollSlowPreservesWLANFieldsOnTransientError(t *testing.T) {
+	var failWLAN atomic.Bool
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sa := r.Header.Get("SOAPAction")
+		switch {
+		case strings.Contains(r.URL.Path, "/wlanlist"):
+			_, _ = w.Write([]byte(`<List><Item><AssociatedDeviceMACAddress>02:00:00:00:00:77</AssociatedDeviceMACAddress><X_AVM-DE_SignalStrength>82</X_AVM-DE_SignalStrength><X_AVM-DE_Speed>866</X_AVM-DE_Speed></Item></List>`))
+		case strings.Contains(r.URL.Path, "/hostlist"):
+			iface := ""
+			if !failWLAN.Load() {
+				iface = "802.11"
+			}
+			fmt.Fprintf(w, `<List><Item><HostName>phone</HostName><MACAddress>02:00:00:00:00:77</MACAddress><IPAddress>192.0.2.77</IPAddress><Active>1</Active><InterfaceType>%s</InterfaceType><Speed>0</Speed></Item></List>`, iface)
+		case strings.Contains(sa, "X_AVM-DE_GetHostListPath"):
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:X_AVM-DE_GetHostListPathResponse xmlns:u="urn:test"><NewX_AVM-DE_HostListPath>/hostlist</NewX_AVM-DE_HostListPath></u:X_AVM-DE_GetHostListPathResponse></s:Body></s:Envelope>`))
+		case strings.Contains(sa, "WLANConfiguration:1#GetInfo"):
+			if failWLAN.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:GetInfoResponse xmlns:u="urn:test"><NewEnable>1</NewEnable><NewSSID>TestNet</NewSSID><NewChannel>36</NewChannel><NewFrequencyBand>5GHz</NewFrequencyBand></u:GetInfoResponse></s:Body></s:Envelope>`))
+		case strings.Contains(sa, "WLANConfiguration:") && strings.Contains(sa, "#GetInfo"):
+			if failWLAN.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case strings.Contains(sa, "X_AVM-DE_GetWLANDeviceListPath"):
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:X_AVM-DE_GetWLANDeviceListPathResponse xmlns:u="urn:test"><NewX_AVM-DE_WLANDeviceListPath>/wlanlist</NewX_AVM-DE_WLANDeviceListPath></u:X_AVM-DE_GetWLANDeviceListPathResponse></s:Body></s:Envelope>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+	tr := fritz.NewTR064Client(u.Hostname(), port, "u", "p", "", true, 2*time.Second)
+	igd := fritz.NewIGDClient(u.Hostname(), port, 2*time.Second)
+	client := fritz.NewClient(tr, igd)
+
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "slow.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	cfg := &config.Config{
+		PollFastInterval:     10 * time.Second,
+		PollFastIdleInterval: 60 * time.Second,
+		PollMediumInterval:   30 * time.Second,
+		PollSlowInterval:     60 * time.Second,
+		PollRareInterval:     300 * time.Second,
+	}
+	col := New(cfg, client, nil, st, NewHub(), nil)
+	ctx := context.Background()
+
+	// Poll 1: WLAN succeeds and enriches host with Wi-Fi / 5GHz / signal 82%.
+	if _, err := col.pollSlow(ctx); err != nil {
+		t.Fatalf("pollSlow 1 err: %v", err)
+	}
+
+	// Poll 2: WLAN returns 500 and hostlist omits InterfaceType.
+	failWLAN.Store(true)
+	degraded, err := col.pollSlow(ctx)
+	if err != nil || !degraded {
+		t.Fatalf("pollSlow 2: want degraded=true err=nil, got degraded=%v err=%v", degraded, err)
+	}
+
+	raw, _, ok, err := st.LoadSnapshot(ctx, "hosts")
+	if err != nil || !ok {
+		t.Fatalf("LoadSnapshot hosts: ok=%v err=%v", ok, err)
+	}
+	var hosts []EnrichedHost
+	if err := json.Unmarshal(raw, &hosts); err != nil {
+		t.Fatalf("unmarshal hosts: %v", err)
+	}
+	if len(hosts) != 1 {
+		t.Fatalf("expected 1 host, got %+v", hosts)
+	}
+	h := hosts[0]
+	if h.Interface != "Wi-Fi" || h.Band != "5GHz" || h.SignalPercent == nil || *h.SignalPercent != 82 || h.SignalDBM == nil {
+		t.Fatalf("expected preserved WLAN metadata on transient error, got %+v", h)
+	}
+	evs, err := st.GetRecentClientEvents(ctx, 10)
+	if err != nil {
+		t.Fatalf("GetRecentClientEvents: %v", err)
+	}
+	for _, ev := range evs {
+		if ev.EventType == "iface_change" {
+			t.Fatalf("unexpected iface_change event during WLAN outage: %+v", ev)
+		}
 	}
 }

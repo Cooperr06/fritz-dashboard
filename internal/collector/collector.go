@@ -40,7 +40,7 @@ type WANSnapshot struct {
 	IPv6                string              `json:"ipv6"`
 	IPv6Prefix          string              `json:"ipv6_prefix"`
 	DNSIPv6             []string            `json:"dns_ipv6"`
-	IPv6FirewallEnabled bool                `json:"ipv6_firewall_enabled"`
+	IPv6FirewallEnabled *bool               `json:"ipv6_firewall_enabled"`
 	DDNSEnabled         bool                `json:"ddns_enabled"`
 	DDNSProvider        string              `json:"ddns_provider"`
 	DDNSDomain          string              `json:"ddns_domain"`
@@ -129,8 +129,8 @@ type LANDHCPSnapshot struct {
 	Ports      []LANPort `json:"ports"`
 	BytesRX    int64     `json:"bytes_rx"`
 	BytesTX    int64     `json:"bytes_tx"`
-	ErrorsRX   int64     `json:"errors_rx"`
-	ErrorsTX   int64     `json:"errors_tx"`
+	ErrorsRX   *int64    `json:"errors_rx"`
+	ErrorsTX   *int64    `json:"errors_tx"`
 	DHCPEnable bool      `json:"dhcp_enabled"`
 	MinIP      string    `json:"min_ip"`
 	MaxIP      string    `json:"max_ip"`
@@ -154,13 +154,13 @@ type Collector struct {
 	hub     *Hub
 	log     *slog.Logger
 
-	mu         sync.RWMutex
-	health     map[string]TierHealth
-	prevRX     int64
-	prevTX     int64
-	hasPrevCnt bool
-	prevWAN    *WANSnapshot
-	prevHosts  map[string]EnrichedHost
+	mu              sync.RWMutex
+	health          map[string]TierHealth
+	prevRX          int64
+	prevTX          int64
+	hasPrevCnt      bool
+	prevWAN         *WANSnapshot
+	prevHosts       map[string]EnrichedHost
 	dslProbed       bool
 	dslAvail        bool
 	ecoAvail        bool
@@ -345,6 +345,14 @@ func (c *Collector) startAdaptiveFastTier(ctx context.Context) {
 			timer.Reset(d)
 		}
 
+		minCooldown := c.cfg.PollFastInterval / 4
+		if minCooldown > 2*time.Second {
+			minCooldown = 2 * time.Second
+		}
+		if minCooldown < 10*time.Millisecond {
+			minCooldown = 10 * time.Millisecond
+		}
+
 		for {
 			select {
 			case <-ctx.Done():
@@ -355,13 +363,14 @@ func (c *Collector) startAdaptiveFastTier(ctx context.Context) {
 			case <-actCh:
 				iv := c.fastInterval()
 				c.setTierInterval("fast", iv)
-				if c.hub != nil && c.hub.SubscriberCount() > 0 && time.Since(lastRun) >= c.cfg.PollFastInterval {
+				elapsed := time.Since(lastRun)
+				if c.hub != nil && c.hub.SubscriberCount() > 0 && elapsed >= c.cfg.PollFastInterval {
 					runNow()
 					resetTimer(c.fastInterval())
 				} else {
-					remaining := iv - time.Since(lastRun)
-					if remaining < 0 {
-						remaining = 0
+					remaining := iv - elapsed
+					if remaining < minCooldown {
+						remaining = minCooldown
 					}
 					resetTimer(remaining)
 				}
@@ -467,7 +476,7 @@ func (c *Collector) pollFast(ctx context.Context) (bool, error) {
 		c.log.Debug("byte counters unavailable", "err", err)
 	}
 
-	var deltaRX, deltaTX int64
+	var totalRX, totalTX, deltaRX, deltaTX int64
 	if err == nil {
 		c.mu.Lock()
 		if c.hasPrevCnt {
@@ -481,7 +490,18 @@ func (c *Collector) pollFast(ctx context.Context) (bool, error) {
 		c.prevRX = cnt.BytesReceived
 		c.prevTX = cnt.BytesSent
 		c.hasPrevCnt = true
+		totalRX = cnt.BytesReceived
+		totalTX = cnt.BytesSent
 		c.mu.Unlock()
+	} else {
+		// Preserve last known totals so cumulative columns do not dip to zero
+		// while keeping deltas at 0 for this poll interval.
+		c.mu.RLock()
+		if c.hasPrevCnt {
+			totalRX = c.prevRX
+			totalTX = c.prevTX
+		}
+		c.mu.RUnlock()
 	}
 
 	now := time.Now().Unix()
@@ -496,8 +516,8 @@ func (c *Collector) pollFast(ctx context.Context) (bool, error) {
 		PrioLowBPS:         om.PrioLowBPS,
 		MaxDownBPS:         om.MaxDownBPS,
 		MaxUpBPS:           om.MaxUpBPS,
-		BytesReceivedTotal: cnt.BytesReceived,
-		BytesSentTotal:     cnt.BytesSent,
+		BytesReceivedTotal: totalRX,
+		BytesSentTotal:     totalTX,
 		BytesReceivedDelta: deltaRX,
 		BytesSentDelta:     deltaTX,
 	}
@@ -649,9 +669,9 @@ func (c *Collector) pollMedium(ctx context.Context) (bool, error) {
 		if !skipped && time.Now().After(backoffUntil) {
 			eco, err := c.ecoStat.FetchEcoStat(ctx)
 			if err != nil {
+				degraded = true
 				var blocked *fritz.BlockedError
 				c.mu.Lock()
-				c.ecoAvail = false
 				if errors.As(err, &blocked) {
 					wait := time.Duration(blocked.BlockTime) * time.Second
 					if wait < time.Minute {
@@ -662,10 +682,17 @@ func (c *Collector) pollMedium(ctx context.Context) (bool, error) {
 				} else if isEcoAuthOrUnsupported(err) {
 					c.ecoConsecErrs++
 					if c.ecoConsecErrs >= 3 {
+						c.ecoAvail = false
 						c.ecoSkipped = true
 						c.log.Info("ecoStat disabled after repeated auth/unsupported failures", "err", err)
 					} else {
 						c.ecoBackoffUntil = time.Now().Add(2 * time.Minute)
+					}
+				} else {
+					c.ecoConsecErrs++
+					if c.ecoConsecErrs >= 3 {
+						c.ecoAvail = false
+						c.log.Warn("ecoStat marked unavailable after consecutive errors", "consecutive_errors", c.ecoConsecErrs, "err", err)
 					}
 				}
 				c.mu.Unlock()
@@ -817,6 +844,13 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 	clientStates, _ := c.store.LoadClientStates(ctx)
 	activeMACs := make([]string, 0, len(rawHosts))
 
+	var prevHostsSnapshot map[string]EnrichedHost
+	if wlanErr != nil {
+		c.mu.RLock()
+		prevHostsSnapshot = c.prevHosts
+		c.mu.RUnlock()
+	}
+
 	enriched := make([]EnrichedHost, 0, len(rawHosts))
 	hostByMAC := make(map[string]EnrichedHost, len(rawHosts))
 	var activeCount, lanCount, wlanCount, guestCount, vpnCount int
@@ -876,6 +910,18 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 			if eh.Interface == "" || eh.Interface == "Other" {
 				eh.Interface = "Wi-Fi"
 			}
+		} else if wlanErr != nil && prevHostsSnapshot != nil {
+			if ph, ok := prevHostsSnapshot[h.MACAddress]; ok {
+				eh.Band = ph.Band
+				eh.SignalPercent = ph.SignalPercent
+				eh.SignalDBM = ph.SignalDBM
+				if ph.Guest && !eh.Guest {
+					eh.Guest = true
+				}
+				if (eh.Interface == "" || eh.Interface == "Other") && ph.Interface != "" {
+					eh.Interface = ph.Interface
+				}
+			}
 		}
 		if eh.Active {
 			activeCount++
@@ -888,8 +934,6 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 				lanCount++
 			case strings.EqualFold(eh.Interface, "Wi-Fi"):
 				wlanCount++
-			default:
-				lanCount++
 			}
 		}
 		enriched = append(enriched, eh)
@@ -966,7 +1010,7 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 		degraded = true
 		c.log.Warn("failed to insert client presence sample", "err", err)
 	}
-	c.diffHosts(ctx, now, hostByMAC, &degraded)
+	c.diffHosts(ctx, now, hostByMAC, wlanErr != nil, &degraded)
 
 	// Best-effort Mesh topology graph.
 	if mesh, err := c.client.GetMeshList(ctx); err == nil && mesh != nil {
@@ -1021,7 +1065,7 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 	return degraded, nil
 }
 
-func (c *Collector) diffHosts(ctx context.Context, now int64, curr map[string]EnrichedHost, degraded *bool) {
+func (c *Collector) diffHosts(ctx context.Context, now int64, curr map[string]EnrichedHost, skipIfaceChange bool, degraded *bool) {
 	c.mu.Lock()
 	prev := c.prevHosts
 	c.prevHosts = curr
@@ -1058,7 +1102,7 @@ func (c *Collector) diffHosts(ctx context.Context, now int64, curr map[string]En
 			insertEv(store.ClientEvent{
 				TS: now, MAC: mac, Hostname: ch.Name, IP: ch.IP, EventType: "ip_change", Details: fmt.Sprintf("%s -> %s", ph.IP, ch.IP),
 			})
-		} else if ph.Interface != ch.Interface && ch.Active {
+		} else if !skipIfaceChange && ph.Interface != ch.Interface && ch.Active {
 			insertEv(store.ClientEvent{
 				TS: now, MAC: mac, Hostname: ch.Name, IP: ch.IP, EventType: "iface_change", Details: fmt.Sprintf("%s -> %s", ph.Interface, ch.Interface),
 			})
@@ -1113,7 +1157,7 @@ func (c *Collector) pollRare(ctx context.Context) (bool, error) {
 		}
 	}
 
-	tel := c.client.GetTelephony(ctx)
+	tel := c.client.GetTelephonyWithLocalTime(ctx, devSnap.LocalTime)
 	if tel.Available {
 		if raw, err := json.Marshal(tel); err == nil {
 			if err := c.store.SaveSnapshot(ctx, "telephony", raw, now); err != nil {
@@ -1253,7 +1297,6 @@ func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, host
 
 	// Build undirected adjacency graph from CONNECTED links only.
 	type edgeInfo struct {
-		peerID        string
 		linkType      string
 		band          string
 		rxMbps        int

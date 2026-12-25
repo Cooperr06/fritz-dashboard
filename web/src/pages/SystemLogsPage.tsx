@@ -543,7 +543,7 @@ export function SystemLogsPage({ range, theme, revisions }: SystemLogsPageProps)
           <EmptyState compact title="No log entries match your filter" />
         ) : (
           <>
-            <div className="overflow-x-auto">
+            <div className={`overflow-x-auto transition-opacity ${loadingLogs ? 'opacity-60' : ''}`}>
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-100 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:bg-slate-800/70 dark:text-slate-400">
                   <tr>

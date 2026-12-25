@@ -21,6 +21,8 @@ import {
   formatTimestamp,
   normalizeBandLabel,
 } from '../utils/format';
+import { getTransitionMeta } from '../utils/transitions';
+import { SignalBars } from '../components/SignalBars';
 import {
   Card,
   CardHeader,
@@ -42,29 +44,6 @@ interface DeviceDetailPageProps {
 function isWifiType(raw: string): boolean {
   const s = raw.toLowerCase();
   return s.includes('wi-fi') || s.includes('wifi') || s.includes('wlan') || s.includes('802.11');
-}
-
-function SignalBars({ percent }: { percent: number }) {
-  const clamped = Math.max(0, Math.min(100, percent));
-  const filled = clamped >= 80 ? 4 : clamped >= 55 ? 3 : clamped >= 30 ? 2 : clamped > 0 ? 1 : 0;
-  const activeColor =
-    filled >= 3
-      ? 'bg-emerald-500 dark:bg-emerald-400'
-      : filled === 2
-        ? 'bg-amber-500 dark:bg-amber-400'
-        : 'bg-rose-500 dark:bg-rose-400';
-
-  return (
-    <div className="inline-flex h-4 items-end gap-0.5" aria-hidden="true">
-      {[1, 2, 3, 4].map((bar) => (
-        <span
-          key={bar}
-          className={`w-1 rounded-xs ${bar <= filled ? activeColor : 'bg-slate-300 dark:bg-slate-700'}`}
-          style={{ height: `${bar * 3 + 3}px` }}
-        />
-      ))}
-    </div>
-  );
 }
 
 export function DeviceDetailPage({
@@ -108,10 +87,13 @@ export function DeviceDetailPage({
   }, [mac]);
 
   const revSum = revisions.clients + revisions.wlan;
+  const prevMacRef = useRef<string>(mac);
   const prevRevRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const isSseReload = prevRevRef.current !== null && prevRevRef.current !== revSum;
+    const macChanged = prevMacRef.current !== mac;
+    prevMacRef.current = mac;
+    const isSseReload = !macChanged && prevRevRef.current !== null && prevRevRef.current !== revSum;
     prevRevRef.current = revSum;
 
     const controller = new AbortController();
@@ -126,7 +108,7 @@ export function DeviceDetailPage({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [load, revSum]);
+  }, [load, mac, revSum]);
 
   if (loading && !data) {
     return <PageSkeleton cards={4} charts={1} />;
@@ -479,25 +461,7 @@ export function DeviceDetailPage({
         ) : (
           <ul className="divide-y divide-slate-200 dark:divide-slate-800">
             {data.transitions.map((t, idx) => {
-              const lower = t.state.toLowerCase();
-              const tone =
-                lower === 'online' || lower === 'connected'
-                  ? 'emerald'
-                  : lower === 'offline' || lower === 'disconnected'
-                    ? 'rose'
-                    : lower === 'iface_change'
-                      ? 'amber'
-                      : 'cyan';
-              const label =
-                lower === 'online' || lower === 'connected'
-                  ? 'Online'
-                  : lower === 'offline' || lower === 'disconnected'
-                    ? 'Offline'
-                    : lower === 'ip_change'
-                      ? 'IP changed'
-                      : lower === 'iface_change'
-                        ? 'Interface changed'
-                        : t.state;
+              const { tone, label } = getTransitionMeta(t.state);
               return (
                 <li
                   key={`${t.ts}-${idx}`}

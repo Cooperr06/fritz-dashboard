@@ -459,9 +459,6 @@ func ParseVoIPNumbersXML(rawXML string) ([]VoIPNumber, error) {
 			prov = strings.TrimSpace(it.Type)
 		}
 		status := strings.TrimSpace(it.Status)
-		if status == "" {
-			status = "registered"
-		}
 		out = append(out, VoIPNumber{
 			Number:   strings.TrimSpace(it.Number),
 			Type:     strings.TrimSpace(it.Type),

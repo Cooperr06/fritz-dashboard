@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -404,29 +405,98 @@ func (s *Store) QueryTrafficSeries(ctx context.Context, fromTS, toTS int64) ([]T
 		}
 		if len(pts) > 0 || res == "raw" {
 			if len(pts) > 0 {
+				firstTS := pts[0].TS
+				lastTS := pts[len(pts)-1].TS
+				var lead []TrafficPoint
+
 				if res == "1h" {
-					tailStart := pts[len(pts)-1].TS + 3600
+					if firstTS > fromTS {
+						lead5m, err := s.queryTrafficTable(ctx, "5m", fromTS, firstTS-1)
+						if err != nil {
+							return nil, res, err
+						}
+						if len(lead5m) > 0 {
+							if lead5m[0].TS > fromTS {
+								leadRaw, err := s.queryTrafficTable(ctx, "raw", fromTS, lead5m[0].TS-1)
+								if err != nil {
+									return nil, res, err
+								}
+								lead = append(lead, leadRaw...)
+							}
+							lead = append(lead, lead5m...)
+							leadTailStart := lead5m[len(lead5m)-1].TS + 300
+							if leadTailStart < firstTS {
+								leadRawTail, err := s.queryTrafficTable(ctx, "raw", leadTailStart, firstTS-1)
+								if err != nil {
+									return nil, res, err
+								}
+								lead = append(lead, leadRawTail...)
+							}
+						} else {
+							leadRaw, err := s.queryTrafficTable(ctx, "raw", fromTS, firstTS-1)
+							if err != nil {
+								return nil, res, err
+							}
+							lead = append(lead, leadRaw...)
+						}
+					}
+
+					var tail []TrafficPoint
+					tailStart := lastTS + 3600
 					if tailStart < fromTS {
 						tailStart = fromTS
 					}
 					if tailStart <= toTS {
-						if tail5m, err := s.queryTrafficTable(ctx, "5m", tailStart, toTS); err == nil && len(tail5m) > 0 {
-							pts = append(pts, tail5m...)
+						tail5m, err := s.queryTrafficTable(ctx, "5m", tailStart, toTS)
+						if err != nil {
+							return nil, res, err
+						}
+						if len(tail5m) > 0 {
+							if tail5m[0].TS > tailStart {
+								gapRaw, err := s.queryTrafficTable(ctx, "raw", tailStart, tail5m[0].TS-1)
+								if err != nil {
+									return nil, res, err
+								}
+								tail = append(tail, gapRaw...)
+							}
+							tail = append(tail, tail5m...)
 							tailStart = tail5m[len(tail5m)-1].TS + 300
 						}
 					}
 					if tailStart <= toTS {
-						if tailRaw, err := s.queryTrafficTable(ctx, "raw", tailStart, toTS); err == nil && len(tailRaw) > 0 {
-							pts = append(pts, tailRaw...)
+						tailRaw, err := s.queryTrafficTable(ctx, "raw", tailStart, toTS)
+						if err != nil {
+							return nil, res, err
 						}
+						tail = append(tail, tailRaw...)
+					}
+
+					if len(lead) > 0 {
+						pts = append(lead, pts...)
+					}
+					if len(tail) > 0 {
+						pts = append(pts, tail...)
 					}
 				} else if res == "5m" {
-					tailStart := pts[len(pts)-1].TS + 300
+					if firstTS > fromTS {
+						leadRaw, err := s.queryTrafficTable(ctx, "raw", fromTS, firstTS-1)
+						if err != nil {
+							return nil, res, err
+						}
+						if len(leadRaw) > 0 {
+							pts = append(leadRaw, pts...)
+						}
+					}
+					tailStart := lastTS + 300
 					if tailStart < fromTS {
 						tailStart = fromTS
 					}
 					if tailStart <= toTS {
-						if tailRaw, err := s.queryTrafficTable(ctx, "raw", tailStart, toTS); err == nil && len(tailRaw) > 0 {
+						tailRaw, err := s.queryTrafficTable(ctx, "raw", tailStart, toTS)
+						if err != nil {
+							return nil, res, err
+						}
+						if len(tailRaw) > 0 {
 							pts = append(pts, tailRaw...)
 						}
 					}
@@ -505,90 +575,114 @@ func (s *Store) QueryDailyVolume(ctx context.Context, fromTS, toTS int64) ([]Dai
 		dv.TXBytes += tx
 	}
 
-	// Accumulate completed hours from traffic_rollups_1h, then remaining completed
-	// 5-minute buckets from traffic_rollups_5m, then unrolled raw traffic_samples.
-	// This keeps >7d charts complete without double-counting boundary intervals.
-	cursor := fromTS
+	// Recursively accumulate completed 1h buckets, then fill both leading and
+	// trailing gaps with 5m buckets and unrolled raw traffic_samples so partial
+	// buckets at either boundary are included without double-counting.
+	type rollupLevel struct {
+		table      string
+		tsCol      string
+		bucketSecs int64
+	}
+	levels := []rollupLevel{
+		{table: "traffic_rollups_1h", tsCol: "bucket_ts", bucketSecs: 3600},
+		{table: "traffic_rollups_5m", tsCol: "bucket_ts", bucketSecs: 300},
+		{table: "traffic_samples", tsCol: "ts", bucketSecs: 1},
+	}
 
-	addFromQuery := func(query string, start, end int64, bucketSecs int64) error {
-		if start > end {
+	var accumulate func(start, end int64, level int) error
+	accumulate = func(start, end int64, level int) error {
+		if start > end || level >= len(levels) {
 			return nil
 		}
-		rows, err := s.db.QueryContext(ctx, query, start, end)
+		lv := levels[level]
+		if level == len(levels)-1 {
+			rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
+				SELECT strftime('%%Y-%%m-%%d', %s, 'unixepoch') AS day,
+				       SUM(bytes_received_delta),
+				       SUM(bytes_sent_delta)
+				FROM %s
+				WHERE %s >= ? AND %s <= ?
+				GROUP BY day
+				ORDER BY day ASC
+			`, lv.tsCol, lv.table, lv.tsCol, lv.tsCol), start, end)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var day string
+				var rx, tx sql.NullInt64
+				if err := rows.Scan(&day, &rx, &tx); err != nil {
+					return err
+				}
+				addDay(day, rx.Int64, tx.Int64)
+			}
+			return rows.Err()
+		}
+
+		rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
+			SELECT strftime('%%Y-%%m-%%d', %s, 'unixepoch') AS day,
+			       SUM(bytes_received_delta),
+			       SUM(bytes_sent_delta),
+			       MIN(%s),
+			       MAX(%s)
+			FROM %s
+			WHERE %s >= ? AND %s <= ?
+			GROUP BY day
+			ORDER BY day ASC
+		`, lv.tsCol, lv.tsCol, lv.tsCol, lv.table, lv.tsCol, lv.tsCol), start, end)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		var maxTS int64 = -1
+		var minTS, maxTS int64
+		found := false
 		for rows.Next() {
 			var day string
-			var rx, tx sql.NullInt64
-			var lastTS sql.NullInt64
-			if err := rows.Scan(&day, &rx, &tx, &lastTS); err != nil {
+			var rx, tx, rowMin, rowMax sql.NullInt64
+			if err := rows.Scan(&day, &rx, &tx, &rowMin, &rowMax); err != nil {
+				_ = rows.Close()
 				return err
 			}
 			addDay(day, rx.Int64, tx.Int64)
-			if lastTS.Valid && lastTS.Int64 > maxTS {
-				maxTS = lastTS.Int64
+			if rowMin.Valid && (!found || rowMin.Int64 < minTS) {
+				minTS = rowMin.Int64
+			}
+			if rowMax.Valid && (!found || rowMax.Int64 > maxTS) {
+				maxTS = rowMax.Int64
+			}
+			if rowMin.Valid || rowMax.Valid {
+				found = true
 			}
 		}
 		if err := rows.Err(); err != nil {
+			_ = rows.Close()
 			return err
 		}
-		if maxTS >= 0 {
-			next := maxTS + bucketSecs
-			if next > cursor {
-				cursor = next
+		_ = rows.Close()
+
+		if !found {
+			return accumulate(start, end, level+1)
+		}
+		if minTS > start {
+			if err := accumulate(start, minTS-1, level+1); err != nil {
+				return err
+			}
+		}
+		tailStart := maxTS + lv.bucketSecs
+		if tailStart <= end {
+			if err := accumulate(tailStart, end, level+1); err != nil {
+				return err
 			}
 		}
 		return nil
 	}
 
-	if err := addFromQuery(`
-		SELECT strftime('%Y-%m-%d', bucket_ts, 'unixepoch') AS day,
-		       SUM(bytes_received_delta),
-		       SUM(bytes_sent_delta),
-		       MAX(bucket_ts)
-		FROM traffic_rollups_1h
-		WHERE bucket_ts >= ? AND bucket_ts <= ?
-		GROUP BY day
-		ORDER BY day ASC
-	`, cursor, toTS, 3600); err != nil {
-		return nil, err
-	}
-
-	if err := addFromQuery(`
-		SELECT strftime('%Y-%m-%d', bucket_ts, 'unixepoch') AS day,
-		       SUM(bytes_received_delta),
-		       SUM(bytes_sent_delta),
-		       MAX(bucket_ts)
-		FROM traffic_rollups_5m
-		WHERE bucket_ts >= ? AND bucket_ts <= ?
-		GROUP BY day
-		ORDER BY day ASC
-	`, cursor, toTS, 300); err != nil {
-		return nil, err
-	}
-
-	if err := addFromQuery(`
-		SELECT strftime('%Y-%m-%d', ts, 'unixepoch') AS day,
-		       SUM(bytes_received_delta),
-		       SUM(bytes_sent_delta),
-		       MAX(ts)
-		FROM traffic_samples
-		WHERE ts >= ? AND ts <= ?
-		GROUP BY day
-		ORDER BY day ASC
-	`, cursor, toTS, 1); err != nil {
+	if err := accumulate(fromTS, toTS, 0); err != nil {
 		return nil, err
 	}
 
 	// Sort days lexicographically (YYYY-MM-DD).
-	for i := 1; i < len(dayOrder); i++ {
-		for j := i; j > 0 && dayOrder[j] < dayOrder[j-1]; j-- {
-			dayOrder[j], dayOrder[j-1] = dayOrder[j-1], dayOrder[j]
-		}
-	}
+	slices.Sort(dayOrder)
 	out := make([]DailyVolume, 0, len(dayOrder))
 	for _, day := range dayOrder {
 		out = append(out, *byDay[day])
@@ -863,12 +957,26 @@ func (s *Store) QueryWLANAssociationsSeries(ctx context.Context, fromTS, toTS in
 }
 
 func (s *Store) GetRecentWANEvents(ctx context.Context, limit int) ([]WANEvent, error) {
+	return s.GetWANEventsSince(ctx, 0, limit)
+}
+
+func (s *Store) GetWANEventsSince(ctx context.Context, fromTS int64, limit int) ([]WANEvent, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT ts, event_type, old_value, new_value FROM wan_events ORDER BY ts DESC, id DESC LIMIT ?
-	`, limit)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if fromTS > 0 {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT ts, event_type, old_value, new_value FROM wan_events WHERE ts >= ? ORDER BY ts DESC, id DESC LIMIT ?
+		`, fromTS, limit)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT ts, event_type, old_value, new_value FROM wan_events ORDER BY ts DESC, id DESC LIMIT ?
+		`, limit)
+	}
 	if err != nil {
 		return nil, err
 	}

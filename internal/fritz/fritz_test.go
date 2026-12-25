@@ -570,16 +570,16 @@ func TestHomeautoFault713(t *testing.T) {
 					return
 				}
 				_, _ = w.Write([]byte(soapOK("GetGenericDeviceInfos", map[string]string{
-					"NewAIN":                 fmt.Sprintf("00000 000000%d", idx+1),
-					"NewDeviceName":          fmt.Sprintf("Plug %d", idx+1),
-					"NewPresent":             "CONNECTED",
-					"NewSwitchIsEnabled":     "ENABLED",
-					"NewSwitchState":         "ON",
-					"NewMultimeterIsEnabled": "ENABLED",
-					"NewMultimeterPower":     "1234",
-					"NewMultimeterEnergy":    "5678",
+					"NewAIN":                  fmt.Sprintf("00000 000000%d", idx+1),
+					"NewDeviceName":           fmt.Sprintf("Plug %d", idx+1),
+					"NewPresent":              "CONNECTED",
+					"NewSwitchIsEnabled":      "ENABLED",
+					"NewSwitchState":          "ON",
+					"NewMultimeterIsEnabled":  "ENABLED",
+					"NewMultimeterPower":      "1234",
+					"NewMultimeterEnergy":     "5678",
 					"NewTemperatureIsEnabled": "ENABLED",
-					"NewTemperatureCelsius":  "215",
+					"NewTemperatureCelsius":   "215",
 				})))
 			}))
 			defer srv.Close()
@@ -638,13 +638,13 @@ func TestParseDeviceLog(t *testing.T) {
 	}
 
 	cases := map[string]string{
-		"Settings updated automatically.":                                      "system",
-		"Configuration changed locally by user.":                               "system",
-		"Anmeldung der Internetrufnummer 03000001 war nicht erfolgreich.":      "telephony",
-		"Anmeldung beim VoIP-Anbieter fehlgeschlagen.":                         "telephony",
-		"WLAN-Anmeldung am Repeater fehlgeschlagen (5-GHz-Band).":              "wifi",
-		"Anmeldung an der FRITZ!Box Benutzeroberfläche von IP-Adresse.":        "system",
-		"Incoming call answered.":                                              "telephony",
+		"Settings updated automatically.":                                 "system",
+		"Configuration changed locally by user.":                          "system",
+		"Anmeldung der Internetrufnummer 03000001 war nicht erfolgreich.": "telephony",
+		"Anmeldung beim VoIP-Anbieter fehlgeschlagen.":                    "telephony",
+		"WLAN-Anmeldung am Repeater fehlgeschlagen (5-GHz-Band).":         "wifi",
+		"Anmeldung an der FRITZ!Box Benutzeroberfläche von IP-Adresse.":   "system",
+		"Incoming call answered.":                                         "telephony",
 	}
 	for msg, wantCat := range cases {
 		if got := ClassifyLogCategory(msg); got != wantCat {
@@ -769,5 +769,61 @@ func TestAdditionalSecurityAndParserFixes(t *testing.T) {
 	_, off := time.Date(2026, 12, 24, 12, 0, 0, 0, loc).Zone()
 	if off != 3600 {
 		t.Fatalf("ResolveRouterLocation offset = %d, want 3600", off)
+	}
+
+	// WebUIClient.CheckRedirect: fail closed on invalid base URL, port change, and HTTPS->HTTP downgrade.
+	badBaseWUI := NewWebUIClient("://invalid", "", true, 5*time.Second)
+	if err := badBaseWUI.httpClient.CheckRedirect(&http.Request{URL: &url.URL{Scheme: "http", Host: "fritz.box"}}, nil); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected invalid base URL redirect blocked, got %v", err)
+	}
+	httpsWUI := NewWebUIClient("https://fritz.box:443", "", true, 5*time.Second)
+	if err := httpsWUI.httpClient.CheckRedirect(&http.Request{URL: &url.URL{Scheme: "http", Host: "fritz.box:443"}}, nil); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected HTTPS->HTTP redirect blocked, got %v", err)
+	}
+	if err := httpsWUI.httpClient.CheckRedirect(&http.Request{URL: &url.URL{Scheme: "https", Host: "fritz.box:8443"}}, nil); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected port-changing redirect blocked, got %v", err)
+	}
+
+	// looksLikeInvalidSID detects JSON logout and zero SID responses.
+	if !looksLikeInvalidSID([]byte(`{"pid":"logout"}`)) {
+		t.Fatalf("expected {\"pid\":\"logout\"} treated as invalid SID")
+	}
+	if !looksLikeInvalidSID([]byte(`{"sid":"0000000000000000"}`)) {
+		t.Fatalf("expected zero SID JSON treated as invalid SID")
+	}
+	if looksLikeInvalidSID([]byte(`{"data":{"cpuutil":{"series":[10]}}}`)) {
+		t.Fatalf("valid ecoStat JSON must not be treated as invalid SID")
+	}
+
+	// ParseVoIPNumbersXML leaves empty Status empty.
+	nums, err := ParseVoIPNumbersXML(`<List><Item><Number>03000001</Number><Type>sip</Type></Item></List>`)
+	if err != nil || len(nums) != 1 || nums[0].Status != "" {
+		t.Fatalf("ParseVoIPNumbersXML empty status = %+v err=%v", nums, err)
+	}
+
+	// readLimitedBody returns explicit error on oversized body instead of silently truncating.
+	if _, err := readLimitedBody(strings.NewReader("123456"), 5, "test"); err == nil {
+		t.Fatalf("expected error for oversized body")
+	}
+
+	// GetHomeautoDevices returns error on non-713 fault at i > 0.
+	srvHA := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "<NewIndex>0</NewIndex>") {
+			_, _ = w.Write([]byte(soapOK("GetGenericDeviceInfos", map[string]string{
+				"NewAIN":        "00000 0000001",
+				"NewDeviceName": "Plug 1",
+				"NewPresent":    "CONNECTED",
+			})))
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(soapFaultXML(500, "InternalFailure")))
+	}))
+	defer srvHA.Close()
+	hh, hp := hostAndPort(t, srvHA.URL)
+	hc := NewClient(NewTR064Client(hh, hp, "u", "p", "", true, 5*time.Second), NewIGDClient(hh, hp, 5*time.Second))
+	if devs, avail, err := hc.GetHomeautoDevices(context.Background()); err == nil || len(devs) != 1 || !avail {
+		t.Fatalf("expected partial devs + error on non-713 at i=1, got devs=%+v avail=%v err=%v", devs, avail, err)
 	}
 }

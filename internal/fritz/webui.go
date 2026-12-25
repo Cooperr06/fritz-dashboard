@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -87,10 +86,14 @@ func NewWebUIClient(baseURL string, tlsFingerprint string, skipVerify bool, time
 		IdleConnTimeout:     60 * time.Second,
 	}
 	trimmedBase := strings.TrimRight(baseURL, "/")
-	baseParsed, _ := url.Parse(trimmedBase)
+	baseParsed, baseErr := url.Parse(trimmedBase)
 	expectedHost := ""
-	if baseParsed != nil {
+	expectedPort := -1
+	baseScheme := ""
+	if baseErr == nil && baseParsed != nil {
 		expectedHost = baseParsed.Hostname()
+		baseScheme = strings.ToLower(baseParsed.Scheme)
+		expectedPort = effectivePort(baseParsed)
 	}
 	return &WebUIClient{
 		baseURL: trimmedBase,
@@ -98,18 +101,30 @@ func NewWebUIClient(baseURL string, tlsFingerprint string, skipVerify bool, time
 			Transport: tr,
 			Timeout:   timeout,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if baseErr != nil || expectedHost == "" || expectedPort <= 0 {
+					return fmt.Errorf("%w: WebUI base URL is invalid", ErrSSRFBlocked)
+				}
 				if len(via) >= maxRedirects {
 					return fmt.Errorf("%w: too many redirects", ErrSSRFBlocked)
 				}
-				if req.URL == nil || (expectedHost != "" && !strings.EqualFold(req.URL.Hostname(), expectedHost)) {
-					return fmt.Errorf("%w: WebUI redirect to foreign host blocked", ErrSSRFBlocked)
+				if req.URL == nil {
+					return fmt.Errorf("%w: nil redirect URL", ErrSSRFBlocked)
 				}
 				scheme := strings.ToLower(req.URL.Scheme)
 				if scheme != "http" && scheme != "https" {
 					return fmt.Errorf("%w: WebUI redirect disallowed scheme %q", ErrSSRFBlocked, req.URL.Scheme)
 				}
+				if baseScheme == "https" && scheme == "http" {
+					return fmt.Errorf("%w: WebUI redirect HTTPS to HTTP downgrade blocked", ErrSSRFBlocked)
+				}
 				if req.URL.User != nil {
 					return fmt.Errorf("%w: userinfo not permitted in redirect", ErrSSRFBlocked)
+				}
+				if !strings.EqualFold(req.URL.Hostname(), expectedHost) {
+					return fmt.Errorf("%w: WebUI redirect to foreign host blocked", ErrSSRFBlocked)
+				}
+				if effectivePort(req.URL) != expectedPort {
+					return fmt.Errorf("%w: WebUI redirect port change blocked", ErrSSRFBlocked)
 				}
 				return nil
 			},
@@ -173,7 +188,7 @@ func (w *WebUIClient) login(ctx context.Context, username, password string) (*se
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fritz: login_sid.lua returned HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWebUIBodyBytes))
+	body, err := readLimitedBody(resp.Body, maxWebUIBodyBytes, "login_sid.lua")
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +224,7 @@ func (w *WebUIClient) getSessionInfo(ctx context.Context, query string) (*sessio
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fritz: login_sid.lua returned HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWebUIBodyBytes))
+	body, err := readLimitedBody(resp.Body, maxWebUIBodyBytes, "login_sid.lua")
 	if err != nil {
 		return nil, err
 	}
@@ -288,11 +303,11 @@ func computeMD5Response(challenge, password string) string {
 
 // EcoStatSample holds optional CPU, RAM, and temperature metrics from data.lua?page=ecoStat.
 type EcoStatSample struct {
-	CPUPct      *float64
-	CPUTempC    *float64
-	RAMStrict   *float64
-	RAMCache    *float64
-	RAMFree     *float64
+	CPUPct    *float64
+	CPUTempC  *float64
+	RAMStrict *float64
+	RAMCache  *float64
+	RAMFree   *float64
 }
 
 // EcoStatClient reuses a single authenticated WebUI SID to poll read-only ecoStat metrics.
@@ -392,7 +407,7 @@ func (e *EcoStatClient) postEcoStat(ctx context.Context, sid string) ([]byte, in
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWebUIBodyBytes))
+	body, err := readLimitedBody(resp.Body, maxWebUIBodyBytes, "ecoStat")
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}
@@ -419,6 +434,21 @@ func looksLikeInvalidSID(body []byte) bool {
 	// If the router returned HTML login redirect instead of JSON, the SID expired.
 	if trimmed[0] == '<' {
 		return true
+	}
+	// Check JSON logout / zero-SID responses (e.g. {"pid":"logout"}).
+	if trimmed[0] == '{' {
+		var probe struct {
+			PID string `json:"pid"`
+			SID string `json:"sid"`
+		}
+		if err := json.Unmarshal(trimmed, &probe); err == nil {
+			if strings.EqualFold(strings.TrimSpace(probe.PID), "logout") {
+				return true
+			}
+			if probe.SID == zeroSID {
+				return true
+			}
+		}
 	}
 	return false
 }

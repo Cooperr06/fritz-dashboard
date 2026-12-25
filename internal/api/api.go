@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -66,13 +67,30 @@ func NewServer(st *store.Store, col *collector.Collector, hub *collector.Hub, au
 	// Embedded SPA static files and client-side route fallback.
 	root.Handle("/", s.spaHandler())
 
-	s.handler = securityHeaders(root)
+	s.handler = securityHeaders(recoverMiddleware(s.log, root))
 	return s
 }
 
 // Handler returns the root http.Handler.
 func (s *Server) Handler() http.Handler {
 	return s.handler
+}
+
+func recoverMiddleware(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Error("http handler panic recovered",
+					"panic", rec,
+					"method", r.Method,
+					"path", r.URL.Path,
+					"stack", string(debug.Stack()),
+				)
+				writeError(w, http.StatusInternalServerError, "internal server error", "internal_error")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 func securityHeaders(next http.Handler) http.Handler {

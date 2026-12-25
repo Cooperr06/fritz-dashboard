@@ -32,7 +32,7 @@ export function formatKbps(kbps: number | null | undefined): string {
 export function formatBytes(bytes: number | null | undefined, decimals = 1): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '—';
   if (bytes === 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
   const abs = Math.abs(bytes);
   const idx = Math.max(0, Math.min(Math.floor(Math.log(abs) / Math.log(1024)), units.length - 1));
   const value = bytes / 1024 ** idx;

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, setUnauthorizedHandler } from './api/client';
 import { useEventStream } from './api/useEventStream';
 import type { AuthUser, TimeRange } from './types/api';
@@ -154,15 +154,30 @@ export function App() {
   // Only open SSE stream while authenticated
   const stream = useEventStream(Boolean(user));
 
-  // Fetch lightweight device badge on authenticated mount when starting on non-overview route
+  // Fetch lightweight device badge on authenticated mount when starting on non-overview route,
+  // and refresh whenever stream.revisions.device increments so updateAvailable stays current.
+  const prevBadgeDeviceRevRef = useRef<number>(stream.revisions.device);
+  const badgeFetchedRef = useRef<boolean>(false);
   useEffect(() => {
-    if (!user || (route.navPath === '/' && !route.deviceMac)) return;
-    if (deviceBadge && (deviceBadge.model || deviceBadge.fritzOs)) return;
+    if (!user) {
+      badgeFetchedRef.current = false;
+      prevBadgeDeviceRevRef.current = stream.revisions.device;
+      return;
+    }
+    if (route.navPath === '/' && !route.deviceMac) {
+      return;
+    }
+    const deviceRevChanged = prevBadgeDeviceRevRef.current !== stream.revisions.device;
+    prevBadgeDeviceRevRef.current = stream.revisions.device;
+    if (!deviceRevChanged && badgeFetchedRef.current) {
+      return;
+    }
     const controller = new AbortController();
     api
       .overview(controller.signal, true)
       .then((res) => {
         if (!controller.signal.aborted) {
+          badgeFetchedRef.current = true;
           setDeviceBadge({
             model: res.device.model,
             fritzOs: res.device.fritz_os,
@@ -174,7 +189,7 @@ export function App() {
         // Ignore badge preload errors; active view handles its own error state.
       });
     return () => controller.abort();
-  }, [user, route.navPath, route.deviceMac, deviceBadge, stream.revisions.device]);
+  }, [user, route.navPath, route.deviceMac, stream.revisions.device]);
 
   if (!authChecked) {
     return (

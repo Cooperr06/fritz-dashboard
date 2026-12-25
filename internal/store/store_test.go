@@ -337,3 +337,198 @@ func TestIncrementalRollupsPreservePrunedBoundaryAndTail(t *testing.T) {
 		t.Fatalf("expected live tail point at %d, got %+v", base+3660, pts)
 	}
 }
+
+func TestNonAlignedFromTSVolumeAndSeries(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// Align base cleanly to an hour boundary.
+	base := int64(1800000000 - (1800000000 % 3600))
+
+	// Hour 0 (base .. base+3599): insert raw samples every 60s, 100 bytes RX each (6000 total).
+	for i := int64(0); i < 60; i++ {
+		if err := st.InsertTrafficSample(ctx, TrafficSample{
+			TS: base + i*60, DownBPS: 1000 + i, UpBPS: 500, BytesReceivedDelta: 100, BytesSentDelta: 10,
+		}); err != nil {
+			t.Fatalf("InsertTrafficSample h0: %v", err)
+		}
+	}
+	// Hour 1 (base+3600 .. base+7199): insert raw samples every 60s, 200 bytes RX each (12000 total).
+	for i := int64(0); i < 60; i++ {
+		if err := st.InsertTrafficSample(ctx, TrafficSample{
+			TS: base + 3600 + i*60, DownBPS: 2000 + i, UpBPS: 600, BytesReceivedDelta: 200, BytesSentDelta: 20,
+		}); err != nil {
+			t.Fatalf("InsertTrafficSample h1: %v", err)
+		}
+	}
+	// Roll up hours 0 and 1 into 5m and 1h.
+	if err := st.ComputeRollups(ctx, base+7200); err != nil {
+		t.Fatalf("ComputeRollups: %v", err)
+	}
+	// Hour 2 partial tail: 2 raw samples at base+7200 and base+7260 (300 bytes RX each).
+	for i := int64(0); i < 2; i++ {
+		if err := st.InsertTrafficSample(ctx, TrafficSample{
+			TS: base + 7200 + i*60, DownBPS: 3000, UpBPS: 700, BytesReceivedDelta: 300, BytesSentDelta: 30,
+		}); err != nil {
+			t.Fatalf("InsertTrafficSample h2: %v", err)
+		}
+	}
+
+	// Non-aligned fromTS mid-hour & mid-5m: base + 1900 (inside 5m bucket [base+1800, base+2100)).
+	// Raw samples in [base+1900, base+2099]: base+1920, base+1980, base+2040 -> 3 * 100 = 300 RX.
+	// Remaining 5m buckets in hour 0: base+2100, 2400, 2700, 3000, 3300 -> 5 * 500 = 2500 RX.
+	// Full 1h bucket hour 1: 12000 RX.
+	// Raw tail hour 2: 2 * 300 = 600 RX.
+	// Total expected RX = 300 + 2500 + 12000 + 600 = 15400.
+	fromTS := base + 1900
+	toTS := base + 7300
+
+	dv, err := st.QueryDailyVolume(ctx, fromTS, toTS)
+	if err != nil {
+		t.Fatalf("QueryDailyVolume non-aligned: %v", err)
+	}
+	var sumRX int64
+	for _, d := range dv {
+		sumRX += d.RXBytes
+	}
+	if sumRX != 15400 {
+		t.Fatalf("non-aligned QueryDailyVolume RX = %d, want 15400", sumRX)
+	}
+
+	// QueryTrafficSeries on 30d window with non-aligned fromTS must include leading raw/5m points < base+3600 AND trailing points >= base+7200.
+	pts1h, res1h, err := st.QueryTrafficSeries(ctx, fromTS, fromTS+30*86400)
+	if err != nil {
+		t.Fatalf("QueryTrafficSeries 1h non-aligned: %v", err)
+	}
+	if res1h != "1h" {
+		t.Fatalf("res1h = %q, want 1h", res1h)
+	}
+	if len(pts1h) == 0 || pts1h[0].TS >= base+3600 {
+		t.Fatalf("expected leading partial-hour points before %d, first=%+v", base+3600, pts1h)
+	}
+	if pts1h[0].TS != base+1920 {
+		t.Fatalf("expected first leading raw point at %d, got %d", base+1920, pts1h[0].TS)
+	}
+	if pts1h[len(pts1h)-1].TS != base+7260 {
+		t.Fatalf("expected trailing raw point at %d, got %d", base+7260, pts1h[len(pts1h)-1].TS)
+	}
+
+	// QueryTrafficSeries on 7d window with mid-5m fromTS must include leading raw point base+1920.
+	pts5m, res5m, err := st.QueryTrafficSeries(ctx, fromTS, fromTS+7*86400)
+	if err != nil {
+		t.Fatalf("QueryTrafficSeries 5m non-aligned: %v", err)
+	}
+	if res5m != "5m" {
+		t.Fatalf("res5m = %q, want 5m", res5m)
+	}
+	if len(pts5m) == 0 || pts5m[0].TS != base+1920 {
+		t.Fatalf("expected leading raw point at %d in 5m series, got %+v", base+1920, pts5m[:min(3, len(pts5m))])
+	}
+	if pts5m[len(pts5m)-1].TS != base+7260 {
+		t.Fatalf("expected trailing raw point at %d in 5m series, got %d", base+7260, pts5m[len(pts5m)-1].TS)
+	}
+}
+
+func TestDSLResourcePresenceWLANAndEventQueries(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// DSL samples
+	if got, err := st.GetLatestDSL(ctx); err != nil || got != nil {
+		t.Fatalf("empty GetLatestDSL = %+v, err=%v", got, err)
+	}
+	for i := int64(0); i < 3; i++ {
+		if err := st.InsertDSLSample(ctx, DSLSample{
+			TS: 1000 + i*60, DownCurrKBPS: 100000 + i*1000, UpCurrKBPS: 40000,
+			DownMaxKBPS: 120000, UpMaxKBPS: 45000, SNRDownDB: 9.0 + float64(i), SNRUpDB: 8.0,
+			FECErrors: i * 10, CRCErrors: i, Retrains: 0,
+		}); err != nil {
+			t.Fatalf("InsertDSLSample: %v", err)
+		}
+	}
+	latestDSL, err := st.GetLatestDSL(ctx)
+	if err != nil || latestDSL == nil || latestDSL.TS != 1120 || latestDSL.DownCurrKBPS != 102000 {
+		t.Fatalf("GetLatestDSL = %+v, err=%v", latestDSL, err)
+	}
+	dslSeries, err := st.QueryDSLSeries(ctx, 1000, 1200)
+	if err != nil || len(dslSeries) != 3 {
+		t.Fatalf("QueryDSLSeries = %d, err=%v", len(dslSeries), err)
+	}
+
+	// Resource samples
+	if got, err := st.GetLatestResource(ctx); err != nil || got != nil {
+		t.Fatalf("empty GetLatestResource = %+v, err=%v", got, err)
+	}
+	cpu1, cpu2, temp1 := 25.0, 35.0, 55.0
+	if err := st.InsertBoxResourceSample(ctx, BoxResourceSample{TS: 1000, CPUPct: &cpu1, CPUTempC: &temp1}); err != nil {
+		t.Fatalf("InsertBoxResourceSample 1: %v", err)
+	}
+	if err := st.InsertBoxResourceSample(ctx, BoxResourceSample{TS: 1060, CPUPct: &cpu2}); err != nil {
+		t.Fatalf("InsertBoxResourceSample 2: %v", err)
+	}
+	latestRes, err := st.GetLatestResource(ctx)
+	if err != nil || latestRes == nil || latestRes.CPUPct == nil || *latestRes.CPUPct != 35.0 || latestRes.CPUTempC != nil {
+		t.Fatalf("GetLatestResource = %+v, err=%v", latestRes, err)
+	}
+	resSeries, err := st.QueryResourceSeries(ctx, 1000, 1100)
+	if err != nil || len(resSeries) != 2 {
+		t.Fatalf("QueryResourceSeries = %d, err=%v", len(resSeries), err)
+	}
+
+	// Presence series
+	for i := int64(0); i < 2; i++ {
+		if err := st.InsertClientPresenceSample(ctx, ClientPresenceSample{
+			TS: 1000 + i*60, TotalHosts: 10, ActiveHosts: 5 + int(i), LANClients: 2, WLANClients: 3 + int(i), GuestClients: 0, VPNClients: 0,
+		}); err != nil {
+			t.Fatalf("InsertClientPresenceSample: %v", err)
+		}
+	}
+	pres, err := st.QueryPresenceSeries(ctx, 1000, 1100)
+	if err != nil || len(pres) != 2 || pres[1].ActiveHosts != 6 {
+		t.Fatalf("QueryPresenceSeries = %+v, err=%v", pres, err)
+	}
+
+	// WLAN associations series
+	if err := st.InsertWLANSamples(ctx, []WLANSample{
+		{TS: 1000, RadioIndex: 1, Band: "2.4GHz", Channel: 1, Clients: 2, Enabled: true},
+		{TS: 1000, RadioIndex: 2, Band: "5GHz", Channel: 36, Clients: 4, Enabled: true},
+		{TS: 1000, RadioIndex: 3, Band: "6GHz", Channel: 37, Clients: 1, Enabled: true},
+		{TS: 1000, RadioIndex: 4, Band: "Guest", Channel: 6, Clients: 3, Enabled: true},
+	}); err != nil {
+		t.Fatalf("InsertWLANSamples: %v", err)
+	}
+	assoc, err := st.QueryWLANAssociationsSeries(ctx, 1000, 1100)
+	if err != nil || len(assoc) != 1 || assoc[0].Band24 != 2 || assoc[0].Band5 != 4 || assoc[0].Band6 != 1 || assoc[0].Guest != 3 {
+		t.Fatalf("QueryWLANAssociationsSeries = %+v, err=%v", assoc, err)
+	}
+
+	// WAN events & GetWANEventsSince
+	for _, ev := range []WANEvent{
+		{TS: 100, EventType: "ipv4_change", OldValue: "192.0.2.1", NewValue: "192.0.2.2"},
+		{TS: 500, EventType: "ipv4_change", OldValue: "192.0.2.2", NewValue: "192.0.2.3"},
+		{TS: 900, EventType: "status_change", OldValue: "Disconnected", NewValue: "Connected"},
+	} {
+		if err := st.InsertWANEvent(ctx, ev); err != nil {
+			t.Fatalf("InsertWANEvent: %v", err)
+		}
+	}
+	allWAN, err := st.GetRecentWANEvents(ctx, 10)
+	if err != nil || len(allWAN) != 3 || allWAN[0].TS != 900 {
+		t.Fatalf("GetRecentWANEvents = %+v, err=%v", allWAN, err)
+	}
+	sinceWAN, err := st.GetWANEventsSince(ctx, 500, 10)
+	if err != nil || len(sinceWAN) != 2 || sinceWAN[0].TS != 900 || sinceWAN[1].TS != 500 {
+		t.Fatalf("GetWANEventsSince = %+v, err=%v", sinceWAN, err)
+	}
+
+	// Client events
+	if err := st.InsertClientEvent(ctx, ClientEvent{
+		TS: 1000, MAC: "02:00:00:00:00:01", Hostname: "laptop", EventType: "online", Interface: "Wi-Fi",
+	}); err != nil {
+		t.Fatalf("InsertClientEvent: %v", err)
+	}
+	cEvs, err := st.GetRecentClientEvents(ctx, 10)
+	if err != nil || len(cEvs) != 1 || cEvs[0].Interface != "Wi-Fi" {
+		t.Fatalf("GetRecentClientEvents = %+v, err=%v", cEvs, err)
+	}
+}

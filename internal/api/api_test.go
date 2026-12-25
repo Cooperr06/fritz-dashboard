@@ -544,3 +544,26 @@ func TestSSESessionRevocationAndImmediateDelivery(t *testing.T) {
 		t.Fatalf("revoked session /api/stream = %d, want 401", revResp.StatusCode)
 	}
 }
+
+func TestRecoverMiddlewareAndDeviceDBError(t *testing.T) {
+	panicHandler := securityHeaders(recoverMiddleware(NewServer(nil, nil, nil, nil, nil, nil).log, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic("boom")
+	})))
+	rec := httptest.NewRecorder()
+	panicHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), `"internal_error"`) {
+		t.Fatalf("recoverMiddleware = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "closed.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	_ = st.Close()
+	srv := NewServer(st, nil, nil, nil, nil, nil)
+	rec2 := httptest.NewRecorder()
+	srv.handleNetworkDevice(rec2, httptest.NewRequest(http.MethodGet, "/api/network/device?mac=02:00:00:00:00:10", nil))
+	if rec2.Code != http.StatusInternalServerError {
+		t.Fatalf("handleNetworkDevice on DB error = %d, want 500", rec2.Code)
+	}
+}
