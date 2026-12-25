@@ -269,9 +269,23 @@ export function SystemLogsPage({
         key: 'interval_seconds',
         label: 'Interval',
         sortValue: (c) => c.interval_seconds,
-        searchValue: (c) => `${c.interval_seconds}s`,
+        searchValue: (c) =>
+          c.tier === 'fast' ? `${c.interval_seconds}s adaptive` : `${c.interval_seconds}s`,
         cellClassName: 'font-mono tabular-nums whitespace-nowrap',
-        render: (c) => `${c.interval_seconds}s`,
+        render: (c) =>
+          c.tier === 'fast' ? (
+            <span className="inline-flex items-baseline gap-1.5">
+              <span>{c.interval_seconds}s</span>
+              <span
+                className="text-[10px] text-slate-500 dark:text-slate-400"
+                title="Adaptive polling: uses active interval while a dashboard tab is visible and switches to idle interval when hidden or closed"
+              >
+                adaptive
+              </span>
+            </span>
+          ) : (
+            `${c.interval_seconds}s`
+          ),
       },
       {
         key: 'last_run_ts',

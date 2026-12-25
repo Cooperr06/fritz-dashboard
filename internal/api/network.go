@@ -256,10 +256,18 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 
 	nodeByID := make(map[string]collector.TopologyNode, len(topo.Nodes))
 	nodeByMAC := make(map[string]collector.TopologyNode, len(topo.Nodes))
+	indexNodeMAC := func(raw string, n collector.TopologyNode) {
+		if mac := strings.ToUpper(strings.TrimSpace(raw)); mac != "" {
+			if _, exists := nodeByMAC[mac]; !exists {
+				nodeByMAC[mac] = n
+			}
+		}
+	}
 	for _, n := range topo.Nodes {
 		nodeByID[n.ID] = n
-		if mac := strings.ToUpper(strings.TrimSpace(n.MAC)); mac != "" {
-			nodeByMAC[mac] = n
+		indexNodeMAC(n.MAC, n)
+		for _, m := range n.MACs {
+			indexNodeMAC(m, n)
 		}
 	}
 	incomingByTarget := make(map[string]collector.TopologyLink, len(topo.Links))
@@ -326,6 +334,18 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func topologyNodeHasMAC(n collector.TopologyNode, mac string) bool {
+	if strings.EqualFold(strings.TrimSpace(n.MAC), mac) {
+		return true
+	}
+	for _, m := range n.MACs {
+		if strings.EqualFold(strings.TrimSpace(m), mac) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 	mac := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("mac")))
 	if mac == "" {
@@ -363,7 +383,7 @@ func (s *Server) handleNetworkDevice(w http.ResponseWriter, r *http.Request) {
 	for i := range topo.Nodes {
 		n := topo.Nodes[i]
 		nodeByID[n.ID] = n
-		if strings.EqualFold(n.MAC, mac) {
+		if meshNode == nil && topologyNodeHasMAC(n, mac) {
 			cp := n
 			meshNode = &cp
 		}

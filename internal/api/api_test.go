@@ -1096,3 +1096,80 @@ func TestNetworkDeviceEdgeCases(t *testing.T) {
 		t.Fatalf("unexpected station-only ip_history: %+v", stResp.IPHistory)
 	}
 }
+
+func TestDevicesAndDetailMatchMeshInterfaceMACs(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "iface_macs.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Unix()
+	_ = st.SaveSnapshot(ctx, "hosts", []byte(`[
+		{"mac":"02:00:00:00:00:21","name":"Mesh-Client","ip":"192.0.2.21","active":true,"interface":"Wi-Fi","band":"5GHz","speed_mbps":433,"last_seen":`+fmt.Sprint(now)+`}
+	]`), now)
+	// Host MAC 02:00:00:00:00:21 appears only in TopologyNode.MACs (secondary interface MAC),
+	// distinct from primary TopologyNode.MAC (02:00:00:00:00:20).
+	_ = st.SaveSnapshot(ctx, "mesh", []byte(`{
+		"available":true,
+		"nodes":[
+			{"id":"m","name":"FRITZ!Box","role":"master","ip":"192.0.2.1","mac":"02:00:00:00:00:01","depth":0},
+			{"id":"r1","name":"Repeater-1","role":"slave","ip":"192.0.2.2","mac":"02:00:00:00:00:10","macs":["02:00:00:00:00:10","02:00:00:00:00:11"],"depth":1},
+			{"id":"c1","name":"Mesh-Client","role":"client","ip":"192.0.2.21","mac":"02:00:00:00:00:20","macs":["02:00:00:00:00:20","02:00:00:00:00:21"],"depth":2}
+		],
+		"links":[
+			{"source":"m","target":"r1","type":"wifi","band":"5GHz","rx_mbps":1200,"tx_mbps":900,"signal_percent":88},
+			{"source":"r1","target":"c1","type":"wifi","band":"5GHz","rx_mbps":433,"tx_mbps":300,"signal_percent":70}
+		]
+	}`), now)
+
+	srv := NewServer(st, nil, nil, nil, nil, nil)
+
+	recDevs := httptest.NewRecorder()
+	srv.handleDevices(recDevs, httptest.NewRequest(http.MethodGet, "/api/devices", nil))
+	if recDevs.Code != http.StatusOK {
+		t.Fatalf("handleDevices = %d body=%s", recDevs.Code, recDevs.Body.String())
+	}
+	var devsResp struct {
+		Hosts []struct {
+			MAC             string `json:"mac"`
+			ViaName         string `json:"via_name"`
+			ViaMAC          string `json:"via_mac"`
+			HopCount        *int   `json:"hop_count"`
+			EffectiveRXMbps int    `json:"effective_rx_mbps"`
+			EffectiveTXMbps int    `json:"effective_tx_mbps"`
+		} `json:"hosts"`
+	}
+	if err := json.Unmarshal(recDevs.Body.Bytes(), &devsResp); err != nil {
+		t.Fatalf("unmarshal devices: %v", err)
+	}
+	if len(devsResp.Hosts) != 1 {
+		t.Fatalf("expected 1 host, got %+v", devsResp.Hosts)
+	}
+	h := devsResp.Hosts[0]
+	if h.ViaName != "Repeater-1" || h.ViaMAC != "02:00:00:00:00:10" || h.HopCount == nil || *h.HopCount != 2 || h.EffectiveRXMbps != 433 || h.EffectiveTXMbps != 300 {
+		t.Fatalf("unexpected device mesh enrichment via interface MAC: %+v", h)
+	}
+
+	recDet := httptest.NewRecorder()
+	srv.handleNetworkDevice(recDet, httptest.NewRequest(http.MethodGet, "/api/network/device?mac=02:00:00:00:00:21", nil))
+	if recDet.Code != http.StatusOK {
+		t.Fatalf("handleNetworkDevice = %d body=%s", recDet.Code, recDet.Body.String())
+	}
+	var detResp struct {
+		Mesh struct {
+			InMesh          bool              `json:"in_mesh"`
+			HopCount        int               `json:"hop_count"`
+			EffectiveRXMbps int               `json:"effective_rx_mbps"`
+			EffectiveTXMbps int               `json:"effective_tx_mbps"`
+			Path            []json.RawMessage `json:"path"`
+		} `json:"mesh"`
+	}
+	if err := json.Unmarshal(recDet.Body.Bytes(), &detResp); err != nil {
+		t.Fatalf("unmarshal detail: %v", err)
+	}
+	if !detResp.Mesh.InMesh || len(detResp.Mesh.Path) != 2 || detResp.Mesh.HopCount != 2 || detResp.Mesh.EffectiveRXMbps != 433 || detResp.Mesh.EffectiveTXMbps != 300 {
+		t.Fatalf("unexpected detail mesh object via interface MAC: %+v", detResp.Mesh)
+	}
+}

@@ -73,12 +73,13 @@ type WLANSnapshot struct {
 
 // TopologyNode represents a node in the simplified mesh topology graph.
 type TopologyNode struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Role  string `json:"role"`
-	IP    string `json:"ip"`
-	MAC   string `json:"mac"`
-	Depth int    `json:"depth"`
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Role  string   `json:"role"`
+	IP    string   `json:"ip"`
+	MAC   string   `json:"mac"`
+	MACs  []string `json:"macs,omitempty"`
+	Depth int      `json:"depth"`
 }
 
 // TopologyLink represents an edge in the simplified mesh topology graph.

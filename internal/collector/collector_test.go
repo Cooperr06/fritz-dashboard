@@ -753,3 +753,223 @@ func TestPollSlowPersistsActiveClientIPsOnly(t *testing.T) {
 		t.Fatalf("expected only active MAC->IP persisted, got %+v", stubStore.ipHistory)
 	}
 }
+
+func TestBuildMeshTopologyFritzOS855HostJoinAndMultiHop(t *testing.T) {
+	payload := []byte(`{
+		"schema_version": "4.10",
+		"nodes": [
+			{
+				"uid": "master",
+				"device_name": "",
+				"device_friendly_name": "Router Master",
+				"device_mac_address": "0",
+				"ip_address": "192.0.2.1",
+				"is_meshed": true,
+				"mesh_role": "master",
+				"node_interfaces": [
+					{"uid": "m-lan", "type": "LAN", "name": "LAN:1", "mac_address": "02:00:00:00:00:01"},
+					{"uid": "m-wlan", "type": "WLAN", "name": "AP:5G:0", "mac_address": "02:00:00:00:00:02"}
+				]
+			},
+			{
+				"uid": "rep-1",
+				"device_name": "Mesh Repeater",
+				"device_mac_address": "02-00-00-00-00-10",
+				"is_meshed": true,
+				"mesh_role": "slave",
+				"node_interfaces": [
+					{
+						"uid": "r-uplink",
+						"type": "WLAN",
+						"name": "STA",
+						"mac_address": "02:00:00:00:00:11",
+						"node_links": [
+							{
+								"state": "CONNECTED",
+								"node_1_uid": "rep-1",
+								"node_2_uid": "master",
+								"cur_data_rate_rx": 866000,
+								"cur_data_rate_tx": 780000
+							}
+						]
+					},
+					{
+						"uid": "r-ap",
+						"type": "WLAN",
+						"name": "AP:2G:0",
+						"mac_address": "02:00:00:00:00:12",
+						"node_links": [
+							{
+								"state": "CONNECTED",
+								"node_1_uid": "client-1",
+								"node_2_uid": "rep-1",
+								"cur_data_rate_rx": 144000,
+								"cur_data_rate_tx": 130000
+							}
+						]
+					}
+				]
+			},
+			{
+				"uid": "client-1",
+				"device_name": "",
+				"device_friendly_name": "Smart TV",
+				"device_mac_address": "02:00:00:00:00:20",
+				"ip_address": "192.0.2.20",
+				"is_meshed": false,
+				"mesh_role": "unknown",
+				"node_interfaces": [
+					{"uid": "c-wlan", "type": "WLAN", "name": "STA", "mac_address": "02:00:00:00:00:21"}
+				]
+			}
+		]
+	}`)
+
+	mesh, err := fritz.ParseMeshListJSON(payload)
+	if err != nil {
+		t.Fatalf("ParseMeshListJSON: %v", err)
+	}
+
+	// Host and WLAN tables match secondary interface MACs (02:00:00:00:00:11)
+	// rather than primary device_mac_address (02:00:00:00:00:10).
+	wlanMetaMap := map[string]wlanMeta{
+		"02:00:00:00:00:11": {band: "5GHz", signalPercent: 79},
+	}
+	hosts := map[string]EnrichedHost{
+		"02:00:00:00:00:11": {MAC: "02:00:00:00:00:11", IP: "192.0.2.11", Name: "Mesh Repeater Host"},
+	}
+
+	topo := buildMeshTopology(mesh, wlanMetaMap, hosts)
+	if !topo.Available || len(topo.Nodes) != 3 || len(topo.Links) != 2 {
+		t.Fatalf("unexpected topology: %+v", topo)
+	}
+
+	byID := make(map[string]TopologyNode, len(topo.Nodes))
+	for _, n := range topo.Nodes {
+		if n.MAC == "" {
+			t.Fatalf("node %q has empty MAC: %+v", n.ID, n)
+		}
+		byID[n.ID] = n
+	}
+
+	// Master resolves MAC from node_interfaces, IP from node.IPAddress, and name from DeviceFriendlyName.
+	master := byID["master"]
+	if master.Depth != 0 || master.Role != "master" || master.MAC != "02:00:00:00:00:01" || master.IP != "192.0.2.1" || master.Name != "Router Master" {
+		t.Fatalf("unexpected master: %+v", master)
+	}
+	if len(master.MACs) != 2 || master.MACs[0] != "02:00:00:00:00:01" || master.MACs[1] != "02:00:00:00:00:02" {
+		t.Fatalf("unexpected master MACs: %+v", master.MACs)
+	}
+
+	// Repeater picks matched host interface MAC as primary and keeps all 3 MACs.
+	rep := byID["rep-1"]
+	if rep.Depth != 1 || rep.Role != "slave" || rep.MAC != "02:00:00:00:00:11" || rep.IP != "192.0.2.11" {
+		t.Fatalf("unexpected repeater: %+v", rep)
+	}
+	if len(rep.MACs) != 3 {
+		t.Fatalf("expected 3 repeater MACs, got %+v", rep.MACs)
+	}
+
+	// Client normalizes "unknown" role to "client", falls back to node IPAddress and DeviceFriendlyName.
+	client := byID["client-1"]
+	if client.Depth != 2 || client.Role != "client" || client.MAC != "02:00:00:00:00:20" || client.IP != "192.0.2.20" || client.Name != "Smart TV" {
+		t.Fatalf("unexpected client: %+v", client)
+	}
+	if len(client.MACs) != 2 {
+		t.Fatalf("expected 2 client MACs, got %+v", client.MACs)
+	}
+
+	// Master->repeater link enriches band/signal from secondary interface MAC.
+	linkMap := make(map[string]TopologyLink, len(topo.Links))
+	for _, l := range topo.Links {
+		linkMap[l.Source+"->"+l.Target] = l
+	}
+	uplink := linkMap["master->rep-1"]
+	if uplink.Band != "5GHz" || uplink.SignalPercent != 79 {
+		t.Fatalf("expected master->rep-1 enriched via interface MAC, got %+v", uplink)
+	}
+	child := linkMap["rep-1->client-1"]
+	if child.Band != "2.4GHz" || child.SignalPercent != 0 {
+		t.Fatalf("unexpected rep-1->client-1 link: %+v", child)
+	}
+}
+
+func TestAdaptiveFastTierHealthIntervalIdleAndActive(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sa := r.Header.Get("SOAPAction")
+		if strings.Contains(sa, "X_AVM-DE_GetOnlineMonitor") {
+			hits.Add(1)
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:X_AVM-DE_GetOnlineMonitorResponse xmlns:u="urn:test"><Newds_current_bps>1000</Newds_current_bps><Newus_current_bps>500</Newus_current_bps></u:X_AVM-DE_GetOnlineMonitorResponse></s:Body></s:Envelope>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:X_AVM-DE_GetAddonInfosResponse xmlns:u="urn:test"><NewX_AVM_DE_TotalBytesReceived64>100</NewX_AVM_DE_TotalBytesReceived64><NewX_AVM_DE_TotalBytesSent64>50</NewX_AVM_DE_TotalBytesSent64></u:X_AVM-DE_GetAddonInfosResponse></s:Body></s:Envelope>`))
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+	tr := fritz.NewTR064Client(u.Hostname(), port, "u", "p", "", true, 2*time.Second)
+	igd := fritz.NewIGDClient(u.Hostname(), port, 2*time.Second)
+	client := fritz.NewClient(tr, igd)
+
+	hub := NewHub()
+	cfg := &config.Config{
+		PollFastInterval:     20 * time.Millisecond,
+		PollFastIdleInterval: time.Second,
+		PollMediumInterval:   time.Hour,
+		PollSlowInterval:     time.Hour,
+		PollRareInterval:     time.Hour,
+	}
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "adaptive.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	col := New(cfg, client, nil, st, hub, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	col.startAdaptiveFastTier(ctx)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for hits.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := col.Health()[0].IntervalSeconds; got != 1 {
+		t.Fatalf("idle Health()[0].IntervalSeconds = %d, want 1", got)
+	}
+	if got := col.fastInterval(); got != time.Second {
+		t.Fatalf("idle fastInterval() = %s, want 1s", got)
+	}
+
+	_, unsub := hub.Subscribe()
+	if got := col.fastInterval(); got != 20*time.Millisecond {
+		unsub()
+		t.Fatalf("active fastInterval() = %s, want 20ms", got)
+	}
+	accelDeadline := time.Now().Add(2 * time.Second)
+	for hits.Load() < 3 && time.Now().Before(accelDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := hits.Load(); got < 3 {
+		unsub()
+		t.Fatalf("expected accelerated polls while subscribed, got %d hits", got)
+	}
+
+	unsub()
+	if got := col.fastInterval(); got != time.Second {
+		t.Fatalf("post-unsubscribe fastInterval() = %s, want 1s", got)
+	}
+	waitDeadline := time.Now().Add(200 * time.Millisecond)
+	for col.Health()[0].IntervalSeconds != 1 && time.Now().Before(waitDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := col.Health()[0].IntervalSeconds; got != 1 {
+		t.Fatalf("post-unsubscribe Health()[0].IntervalSeconds = %d, want 1", got)
+	}
+
+	cancel()
+	col.Wait()
+}

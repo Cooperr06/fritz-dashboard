@@ -257,16 +257,97 @@ type MeshList struct {
 	Nodes         []MeshNode `json:"nodes"`
 }
 
+// NormalizeMAC normalizes a MAC address string to uppercase colon-separated
+// AA:BB:CC:DD:EE:FF format. Empty strings, "0", all-zero MACs, and invalid
+// values return "".
+func NormalizeMAC(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "0" {
+		return ""
+	}
+	var hexBuf [12]byte
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ':' || c == '-' {
+			continue
+		}
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex || n >= 12 {
+			return ""
+		}
+		if c >= 'a' && c <= 'f' {
+			c -= 'a' - 'A'
+		}
+		hexBuf[n] = c
+		n++
+	}
+	if n != 12 {
+		return ""
+	}
+	allZero := true
+	for _, b := range hexBuf {
+		if b != '0' {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
+		return ""
+	}
+	return string([]byte{
+		hexBuf[0], hexBuf[1], ':',
+		hexBuf[2], hexBuf[3], ':',
+		hexBuf[4], hexBuf[5], ':',
+		hexBuf[6], hexBuf[7], ':',
+		hexBuf[8], hexBuf[9], ':',
+		hexBuf[10], hexBuf[11],
+	})
+}
+
 // MeshNode represents a node in the FRITZ!Mesh graph.
 type MeshNode struct {
-	UID            string          `json:"uid"`
-	DeviceName     string          `json:"device_name"`
-	VendorClassID  string          `json:"device_vendor_class_id"`
-	DeviceModel    string          `json:"device_model"`
-	DeviceMAC      string          `json:"device_mac"`
-	IsMeshed       bool            `json:"is_meshed"`
-	MeshRole       string          `json:"mesh_role"`
-	NodeInterfaces []MeshInterface `json:"node_interfaces"`
+	UID                string          `json:"uid"`
+	DeviceName         string          `json:"device_name"`
+	DeviceFriendlyName string          `json:"device_friendly_name"`
+	VendorClassID      string          `json:"device_vendor_class_id"`
+	DeviceModel        string          `json:"device_model"`
+	DeviceMAC          string          `json:"device_mac"`
+	IPAddress          string          `json:"ip_address"`
+	IsMeshed           bool            `json:"is_meshed"`
+	MeshRole           string          `json:"mesh_role"`
+	NodeInterfaces     []MeshInterface `json:"node_interfaces"`
+}
+
+// UnmarshalJSON decodes FRITZ!OS 8.x meshlist.lua fields (device_mac_address,
+// ip_address) as well as legacy aliases (device_mac, device_ip_address) and
+// canonicalizes all MAC addresses.
+func (n *MeshNode) UnmarshalJSON(data []byte) error {
+	type meshNodeAlias MeshNode
+	var raw struct {
+		meshNodeAlias
+		DeviceMACAddress string `json:"device_mac_address"`
+		LegacyDeviceMAC  string `json:"device_mac"`
+		DeviceIPAddress  string `json:"device_ip_address"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*n = MeshNode(raw.meshNodeAlias)
+	if mac := NormalizeMAC(raw.DeviceMACAddress); mac != "" {
+		n.DeviceMAC = mac
+	} else {
+		n.DeviceMAC = NormalizeMAC(raw.LegacyDeviceMAC)
+	}
+	if ip := strings.TrimSpace(raw.IPAddress); ip != "" {
+		n.IPAddress = ip
+	} else {
+		n.IPAddress = strings.TrimSpace(raw.DeviceIPAddress)
+	}
+	for i := range n.NodeInterfaces {
+		n.NodeInterfaces[i].MACAddress = NormalizeMAC(n.NodeInterfaces[i].MACAddress)
+	}
+	return nil
 }
 
 // MeshInterface represents a network interface on a MeshNode.

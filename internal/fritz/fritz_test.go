@@ -827,3 +827,98 @@ func TestAdditionalSecurityAndParserFixes(t *testing.T) {
 		t.Fatalf("expected partial devs + error on non-713 at i=1, got devs=%+v avail=%v err=%v", devs, avail, err)
 	}
 }
+
+func TestNormalizeMAC(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"0", ""},
+		{"", ""},
+		{"   ", ""},
+		{"00:00:00:00:00:00", ""},
+		{"00-00-00-00-00-00", ""},
+		{"000000000000", ""},
+		{"aa-bb-cc-dd-ee-ff", "AA:BB:CC:DD:EE:FF"},
+		{"aabbccddeeff", "AA:BB:CC:DD:EE:FF"},
+		{"  02:00:00:aa:bb:cc  ", "02:00:00:AA:BB:CC"},
+		{"invalid", ""},
+		{"02:00:00:00:00:0G", ""},
+		{"02:00:00:00:00", ""},
+		{"02:00:00:00:00:01:02", ""},
+	}
+	for _, tc := range cases {
+		if got := NormalizeMAC(tc.in); got != tc.want {
+			t.Errorf("NormalizeMAC(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestParseMeshListJSONFritzOS855Fields(t *testing.T) {
+	payload := []byte(`{
+		"schema_version": "4.10",
+		"nodes": [
+			{
+				"uid": "n-master",
+				"device_name": "",
+				"device_friendly_name": "FRITZ!Box Master",
+				"device_model": "FRITZ!Box Test",
+				"device_mac_address": "0",
+				"ip_address": " 192.0.2.1 ",
+				"is_meshed": true,
+				"mesh_role": "master",
+				"node_interfaces": [
+					{"uid": "if-lan", "type": "LAN", "name": "LAN:1", "mac_address": "02-00-00-00-00-01"},
+					{"uid": "if-zero", "type": "WLAN", "name": "AP:2G:0", "mac_address": "00:00:00:00:00:00"}
+				]
+			},
+			{
+				"uid": "n-client",
+				"device_name": "Living Room TV",
+				"device_mac_address": "02-00-00-00-00-ab",
+				"device_ip_address": "192.0.2.10",
+				"is_meshed": false,
+				"mesh_role": "unknown",
+				"node_interfaces": [
+					{"uid": "if-c", "type": "WLAN", "name": "STA", "mac_address": "0200000000ac"}
+				]
+			},
+			{
+				"uid": "n-legacy",
+				"device_name": "Legacy Node",
+				"device_mac": "02:00:00:00:00:ef",
+				"is_meshed": true,
+				"mesh_role": "slave"
+			}
+		]
+	}`)
+
+	ml, err := ParseMeshListJSON(payload)
+	if err != nil {
+		t.Fatalf("ParseMeshListJSON: %v", err)
+	}
+	if ml.SchemaVersion != "4.10" || len(ml.Nodes) != 3 {
+		t.Fatalf("unexpected mesh list header: version=%q len=%d", ml.SchemaVersion, len(ml.Nodes))
+	}
+
+	master := ml.Nodes[0]
+	if master.DeviceMAC != "" || master.DeviceFriendlyName != "FRITZ!Box Master" || master.IPAddress != "192.0.2.1" {
+		t.Fatalf("unexpected master node: %+v", master)
+	}
+	if master.NodeInterfaces[0].MACAddress != "02:00:00:00:00:01" || master.NodeInterfaces[1].MACAddress != "" {
+		t.Fatalf("unexpected master interface MACs: %+v", master.NodeInterfaces)
+	}
+
+	client := ml.Nodes[1]
+	if client.DeviceMAC != "02:00:00:00:00:AB" || client.IPAddress != "192.0.2.10" || client.MeshRole != "unknown" {
+		t.Fatalf("unexpected client node: %+v", client)
+	}
+	if client.NodeInterfaces[0].MACAddress != "02:00:00:00:00:AC" {
+		t.Fatalf("unexpected client interface MAC: %+v", client.NodeInterfaces)
+	}
+
+	legacy := ml.Nodes[2]
+	if legacy.DeviceMAC != "02:00:00:00:00:EF" || legacy.MeshRole != "slave" {
+		t.Fatalf("unexpected legacy node: %+v", legacy)
+	}
+}

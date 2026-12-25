@@ -13,6 +13,7 @@ import {
   isWifiLink,
   isWifiToken,
   nodeBoxWidth,
+  normalizeWheelDelta,
   shortLabel,
   zoomMeshViewportAtPoint,
 } from './meshLayout';
@@ -298,5 +299,24 @@ describe('mesh viewport helpers', () => {
 
     // Degenerate dimensions fall back safely.
     expect(computeFitViewport(0, 200, 800, 600)).toEqual({ x: 0, y: 0, scale: 1 });
+  });
+
+  it('normalizes wheel deltas across deltaX, deltaMode, zero, and non-finite inputs', () => {
+    expect(normalizeWheelDelta(120, 0, 0)).toBe(120);
+    expect(normalizeWheelDelta(-80, 30, 0)).toBe(-80);
+    // Shift+Wheel on desktop browsers swaps vertical scroll to deltaX with deltaY === 0.
+    expect(normalizeWheelDelta(0, 100, 0)).toBe(100);
+    expect(normalizeWheelDelta(0, -60, 0)).toBe(-60);
+    // DOM_DELTA_LINE (1) and DOM_DELTA_PAGE (2) scaling.
+    expect(normalizeWheelDelta(3, 0, 1)).toBe(120);
+    expect(normalizeWheelDelta(0, -2, 1)).toBe(-80);
+    expect(normalizeWheelDelta(1, 0, 2)).toBe(400);
+    expect(normalizeWheelDelta(0, -1, 2)).toBe(-400);
+    // Zero and non-finite values safely resolve to 0.
+    expect(normalizeWheelDelta(0, 0, 0)).toBe(0);
+    expect(normalizeWheelDelta(0, 0, 1)).toBe(0);
+    expect(normalizeWheelDelta(Number.NaN, 0, 0)).toBe(0);
+    expect(normalizeWheelDelta(Number.POSITIVE_INFINITY, 0, 0)).toBe(0);
+    expect(normalizeWheelDelta(0, Number.NEGATIVE_INFINITY, 2)).toBe(0);
   });
 });

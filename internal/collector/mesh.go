@@ -25,6 +25,27 @@ func bandFromMeshInterface(iface fritz.MeshInterface) string {
 	return ""
 }
 
+func collectNodeMACs(n fritz.MeshNode) []string {
+	seen := make(map[string]struct{}, 1+len(n.NodeInterfaces))
+	out := make([]string, 0, 1+len(n.NodeInterfaces))
+	add := func(raw string) {
+		mac := fritz.NormalizeMAC(raw)
+		if mac == "" {
+			return
+		}
+		if _, exists := seen[mac]; exists {
+			return
+		}
+		seen[mac] = struct{}{}
+		out = append(out, mac)
+	}
+	add(n.DeviceMAC)
+	for _, iface := range n.NodeInterfaces {
+		add(iface.MACAddress)
+	}
+	return out
+}
+
 func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, hostByMAC map[string]EnrichedHost) MeshTopology {
 	topo := MeshTopology{
 		Available: len(mesh.Nodes) > 0,
@@ -36,6 +57,7 @@ func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, host
 	}
 
 	nodeByID := make(map[string]fritz.MeshNode, len(mesh.Nodes))
+	macsByID := make(map[string][]string, len(mesh.Nodes))
 	hostUpper := make(map[string]EnrichedHost, len(hostByMAC))
 	for mac, h := range hostByMAC {
 		hostUpper[strings.ToUpper(strings.TrimSpace(mac))] = h
@@ -52,6 +74,7 @@ func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, host
 			continue
 		}
 		nodeByID[n.UID] = n
+		macsByID[n.UID] = collectNodeMACs(n)
 		role := strings.ToLower(strings.TrimSpace(n.MeshRole))
 		if masterID == "" && strings.Contains(role, "master") {
 			masterID = n.UID
@@ -123,12 +146,14 @@ func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, host
 					if lnk.Node1UID == masterID {
 						peerNode = n2
 					}
-					if m, ok := wlanUpper[strings.ToUpper(peerNode.DeviceMAC)]; ok {
-						if band == "" {
-							band = m.band
-						}
-						if m.signalPercent > sig {
-							sig = m.signalPercent
+					for _, pm := range macsByID[peerNode.UID] {
+						if m, ok := wlanUpper[pm]; ok {
+							if band == "" {
+								band = m.band
+							}
+							if m.signalPercent > sig {
+								sig = m.signalPercent
+							}
 						}
 					}
 				}
@@ -191,12 +216,29 @@ func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, host
 
 	for _, id := range order {
 		n := nodeByID[id]
-		mac := strings.ToUpper(strings.TrimSpace(n.DeviceMAC))
-		host := hostUpper[mac]
+		macs := macsByID[id]
+		var mac string
+		var host EnrichedHost
+		var matchedHost bool
+		for _, candidate := range macs {
+			if h, ok := hostUpper[candidate]; ok {
+				mac = candidate
+				host = h
+				matchedHost = true
+				break
+			}
+		}
+		if !matchedHost && len(macs) > 0 {
+			mac = macs[0]
+		}
+		ip := strings.TrimSpace(host.IP)
+		if ip == "" {
+			ip = strings.TrimSpace(n.IPAddress)
+		}
 		role := strings.ToLower(strings.TrimSpace(n.MeshRole))
 		if id == masterID {
 			role = "master"
-		} else if role == "" {
+		} else if role == "" || role == "unknown" {
 			if n.IsMeshed {
 				role = "repeater"
 			} else {
@@ -205,7 +247,10 @@ func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, host
 		}
 		name := strings.TrimSpace(n.DeviceName)
 		if name == "" {
-			name = host.Name
+			name = strings.TrimSpace(n.DeviceFriendlyName)
+		}
+		if name == "" {
+			name = strings.TrimSpace(host.Name)
 		}
 		if name == "" {
 			name = strings.TrimSpace(n.DeviceModel)
@@ -213,14 +258,18 @@ func buildMeshTopology(mesh *fritz.MeshList, wlanByMAC map[string]wlanMeta, host
 		if name == "" {
 			name = mac
 		}
-		topo.Nodes = append(topo.Nodes, TopologyNode{
+		node := TopologyNode{
 			ID:    id,
 			Name:  name,
 			Role:  role,
-			IP:    host.IP,
+			IP:    ip,
 			MAC:   mac,
 			Depth: depthByID[id],
-		})
+		}
+		if len(macs) > 1 {
+			node.MACs = macs
+		}
+		topo.Nodes = append(topo.Nodes, node)
 		if pid, hasParent := parentByID[id]; hasParent {
 			info := pairEdge[pairKey(pid, id)]
 			topo.Links = append(topo.Links, TopologyLink{

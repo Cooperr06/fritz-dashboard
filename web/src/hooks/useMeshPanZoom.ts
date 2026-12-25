@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import {
   computeFitViewport,
+  normalizeWheelDelta,
   zoomMeshViewportAtPoint,
   type MeshViewport,
 } from '../utils/meshLayout';
@@ -118,10 +119,12 @@ export function useMeshPanZoom({
       const allowZoom = expandedRef.current || e.ctrlKey || e.metaKey || e.shiftKey;
       if (!allowZoom) return;
       e.preventDefault();
+      const delta = normalizeWheelDelta(e.deltaY, e.deltaX, e.deltaMode);
+      if (delta === 0) return;
       const rect = el.getBoundingClientRect();
       const anchorX = e.clientX - rect.left;
       const anchorY = e.clientY - rect.top;
-      const factor = Math.exp(-e.deltaY * 0.0015);
+      const factor = Math.exp(-delta * 0.002);
       userInteractedRef.current = true;
       hasFittedRef.current = true;
       setViewport((prev) => zoomMeshViewportAtPoint(prev, prev.scale * factor, anchorX, anchorY));

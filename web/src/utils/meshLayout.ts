@@ -59,6 +59,14 @@ export function clampMeshScale(scale: number): number {
   return Math.min(MESH_MAX_SCALE, Math.max(MESH_MIN_SCALE, scale));
 }
 
+export function normalizeWheelDelta(deltaY: number, deltaX: number, deltaMode: number): number {
+  const raw = deltaY !== 0 ? deltaY : deltaX;
+  if (!Number.isFinite(raw) || raw === 0) return 0;
+  if (deltaMode === 1) return raw * 40; // DOM_DELTA_LINE
+  if (deltaMode === 2) return raw * 400; // DOM_DELTA_PAGE
+  return raw;
+}
+
 export function zoomMeshViewportAtPoint(
   viewport: MeshViewport,
   nextScale: number,
