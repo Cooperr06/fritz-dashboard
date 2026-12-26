@@ -25,18 +25,11 @@ COPY --from=frontend-builder /src/web/dist/ ./internal/web/dist/
 
 ARG TARGETOS
 ARG TARGETARCH
-ARG TARGETVARIANT
 
-RUN --mount=type=cache,id=go-build-${TARGETOS}-${TARGETARCH}-${TARGETVARIANT},target=/root/.cache/go-build \
-    set -eu; \
-    GOARM=""; \
-    if [ "${TARGETARCH:-}" = "arm" ] && [ -n "${TARGETVARIANT:-}" ]; then \
-        GOARM="${TARGETVARIANT#v}"; \
-    fi; \
+RUN --mount=type=cache,id=go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build \
     CGO_ENABLED=0 \
     GOOS="${TARGETOS:-linux}" \
     GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
-    GOARM="${GOARM}" \
     go build -trimpath -ldflags="-s -w" -o /out/fritz-dashboard ./cmd/fritz-dashboard
 
 # Stage 3: Minimal non-root distroless runtime image

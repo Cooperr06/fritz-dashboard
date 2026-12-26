@@ -72,7 +72,7 @@ Server-Sent Events on `GET /api/stream` require response buffering to be disable
 | Storage | SQLite via pure-Go `modernc.org/sqlite` (WAL mode, 14 tables) |
 | Protocols | TR-064 SOAP over HTTPS (`:49443`, Digest Auth), UPnP IGD/IGD2 (`:49000`), `login_sid.lua`, optional `ecoStat` |
 | Frontend | React 19, TypeScript (strict), Vite 8, Tailwind CSS v4, Apache ECharts 6, Lucide icons |
-| Container | Multi-stage `gcr.io/distroless/static-debian13:nonroot`, multi-arch `linux/amd64, linux/arm64, linux/arm/v7, linux/riscv64, linux/ppc64le, linux/s390x` |
+| Container | Multi-stage `gcr.io/distroless/static-debian13:nonroot`, multi-arch `linux/amd64, linux/arm64` |
 
 ## Local Development & Testing
 
