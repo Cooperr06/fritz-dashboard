@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     name: Test & Vet
@@ -31,7 +35,7 @@ jobs:
       - name: Typecheck, test, and build frontend
         working-directory: web
         run: |
-          npm ci
+          npm ci --prefer-offline --no-audit --no-fund
           npx tsc --noEmit
           npm test
           npm run build
@@ -47,6 +51,7 @@ jobs:
         with:
           go-version: '1.27'
           cache: true
+          cache-dependency-path: go.sum
 
       - name: Check gofmt formatting
         run: test -z "$(gofmt -l cmd internal)"
@@ -72,11 +77,14 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          platforms: linux/amd64
           tags: fritz-dashboard:ci-smoke
           load: true
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: |
+            type=gha,scope=smoke
+            type=gha,scope=image
+          cache-to: type=gha,mode=max,scope=smoke
 
       - name: Start hardened container and verify endpoints
         run: |
@@ -167,9 +175,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -199,9 +204,11 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/arm64,linux/amd64
+          platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/riscv64,linux/ppc64le,linux/s390x
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: |
+            type=gha,scope=image
+            type=gha,scope=smoke
+          cache-to: type=gha,mode=max,scope=image

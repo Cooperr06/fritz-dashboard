@@ -61,6 +61,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	var wan collector.WANSnapshot
 	s.loadJSONSnapshot(ctx, "wan", &wan)
+	sanitizeWANSnapshot(&wan)
 
 	latestTraffic, err := s.store.GetLatestTraffic(ctx)
 	if err != nil {

@@ -922,3 +922,178 @@ func TestParseMeshListJSONFritzOS855Fields(t *testing.T) {
 		t.Fatalf("unexpected legacy node: %+v", legacy)
 	}
 }
+
+func TestGetWANInfoSeparatesIPv4AndIPv6AndSupportsWANIPConn1(t *testing.T) {
+	equalSlices := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+
+	t.Run("IGD2 WANIPConn1 with mixed NewDNSServers", func(t *testing.T) {
+		trSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sa := r.Header.Get("SOAPAction")
+			switch {
+			case strings.Contains(sa, "WANPPPConnection:1#GetInfo"):
+				_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+					"NewConnectionStatus":  "Connected",
+					"NewConnectionType":    "IP_Routed",
+					"NewUptime":            "1234",
+					"NewExternalIPAddress": "198.51.100.10",
+					"NewRemoteIPAddress":   "198.51.100.1",
+					"NewDNSServers":        "2001:db8::53, 192.0.2.53, 2001:db8::54",
+				}))
+			case strings.Contains(sa, "X_AVM-DE_GetActiveProvider"):
+				_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetActiveProvider", map[string]string{
+					"NewX_AVM-DE_Provider": "Example ISP",
+				}))
+			case strings.Contains(sa, "GetPortMappingNumberOfEntries"):
+				_, _ = io.WriteString(w, soapOK("GetPortMappingNumberOfEntries", map[string]string{
+					"NewPortMappingNumberOfEntries": "0",
+				}))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer trSrv.Close()
+
+		igdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/igd2upnp/control/WANIPConn2" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			sa := r.Header.Get("SOAPAction")
+			switch {
+			case r.URL.Path == "/igd2upnp/control/WANIPConn1" && strings.Contains(sa, "X_AVM_DE_GetExternalIPv6Address"):
+				_, _ = io.WriteString(w, soapOK("X_AVM_DE_GetExternalIPv6Address", map[string]string{
+					"NewExternalIPv6Address": "2001:db8:1::10",
+				}))
+			case r.URL.Path == "/igd2upnp/control/WANIPConn1" && strings.Contains(sa, "X_AVM_DE_GetIPv6Prefix"):
+				_, _ = io.WriteString(w, soapOK("X_AVM_DE_GetIPv6Prefix", map[string]string{
+					"NewIPv6Prefix":   "2001:db8:2::",
+					"NewPrefixLength": "56",
+				}))
+			case r.URL.Path == "/igd2upnp/control/WANIPConn1" && strings.Contains(sa, "X_AVM_DE_GetDNSServer"):
+				_, _ = io.WriteString(w, soapOK("X_AVM_DE_GetDNSServer", map[string]string{
+					"NewIPv4DNSServer1": "192.0.2.1",
+					"NewIPv4DNSServer2": "192.0.2.2",
+				}))
+			case r.URL.Path == "/igd2upnp/control/WANIPConn1" && strings.Contains(sa, "X_AVM_DE_GetIPv6DNSServer"):
+				_, _ = io.WriteString(w, soapOK("X_AVM_DE_GetIPv6DNSServer", map[string]string{
+					"NewIPv6DNSServer1": "2001:db8::1",
+					"NewIPv6DNSServer2": "2001:db8::2",
+				}))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer igdSrv.Close()
+
+		trHost, trPort := hostAndPort(t, trSrv.URL)
+		igdHost, igdPort := hostAndPort(t, igdSrv.URL)
+		cli := NewClient(
+			NewTR064Client(trHost, trPort, "u", "p", "", true, 5*time.Second),
+			NewIGDClient(igdHost, igdPort, 5*time.Second),
+		)
+
+		info, err := cli.GetWANInfo(context.Background())
+		if err != nil {
+			t.Fatalf("GetWANInfo: %v", err)
+		}
+		if info.IPv4 != "198.51.100.10" {
+			t.Fatalf("IPv4 = %q, want 198.51.100.10", info.IPv4)
+		}
+		if info.Gateway != "198.51.100.1" {
+			t.Fatalf("Gateway = %q, want 198.51.100.1", info.Gateway)
+		}
+		if !equalSlices(info.DNSIPv4, []string{"192.0.2.1", "192.0.2.2"}) {
+			t.Fatalf("DNSIPv4 = %v, want [192.0.2.1 192.0.2.2]", info.DNSIPv4)
+		}
+		if info.IPv6 != "2001:db8:1::10" {
+			t.Fatalf("IPv6 = %q, want 2001:db8:1::10", info.IPv6)
+		}
+		if info.IPv6Prefix != "2001:db8:2::/56" {
+			t.Fatalf("IPv6Prefix = %q, want 2001:db8:2::/56", info.IPv6Prefix)
+		}
+		if !equalSlices(info.DNSIPv6, []string{"2001:db8::1", "2001:db8::2"}) {
+			t.Fatalf("DNSIPv6 = %v, want [2001:db8::1 2001:db8::2]", info.DNSIPv6)
+		}
+	})
+
+	t.Run("IPv6 in NewExternalIPAddress and NewDNSServers with AddonInfos fallback", func(t *testing.T) {
+		var sawConn1, sawConn2 atomic.Bool
+		trSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sa := r.Header.Get("SOAPAction")
+			switch {
+			case strings.Contains(sa, "WANPPPConnection:1#GetInfo"):
+				_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+					"NewConnectionStatus":  "Connected",
+					"NewConnectionType":    "IP_Routed",
+					"NewUptime":            "500",
+					"NewExternalIPAddress": "2001:db8::99",
+					"NewDefaultGateway":    "2001:db8::1",
+					"NewDNSServers":        "2001:db8::53, 2001:db8::54",
+				}))
+			case strings.Contains(sa, "X_AVM-DE_GetAddonInfos"):
+				_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetAddonInfos", map[string]string{
+					"NewDNSServer1": "192.0.2.53",
+					"NewDNSServer2": "0.0.0.0",
+				}))
+			case strings.Contains(sa, "GetPortMappingNumberOfEntries"):
+				_, _ = io.WriteString(w, soapOK("GetPortMappingNumberOfEntries", map[string]string{
+					"NewPortMappingNumberOfEntries": "0",
+				}))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer trSrv.Close()
+
+		igdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/igd2upnp/control/WANIPConn1" {
+				sawConn1.Store(true)
+			}
+			if r.URL.Path == "/igd2upnp/control/WANIPConn2" {
+				sawConn2.Store(true)
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer igdSrv.Close()
+
+		trHost, trPort := hostAndPort(t, trSrv.URL)
+		igdHost, igdPort := hostAndPort(t, igdSrv.URL)
+		cli := NewClient(
+			NewTR064Client(trHost, trPort, "u", "p", "", true, 5*time.Second),
+			NewIGDClient(igdHost, igdPort, 5*time.Second),
+		)
+
+		info, err := cli.GetWANInfo(context.Background())
+		if err != nil {
+			t.Fatalf("GetWANInfo: %v", err)
+		}
+		if !sawConn1.Load() || !sawConn2.Load() {
+			t.Fatalf("expected WANIPConn1 then WANIPConn2 fallback (conn1=%v conn2=%v)", sawConn1.Load(), sawConn2.Load())
+		}
+		if info.IPv4 != "" {
+			t.Fatalf("IPv4 = %q, want empty", info.IPv4)
+		}
+		if info.Gateway != "" {
+			t.Fatalf("Gateway = %q, want empty", info.Gateway)
+		}
+		if info.IPv6 != "2001:db8::99" {
+			t.Fatalf("IPv6 = %q, want 2001:db8::99", info.IPv6)
+		}
+		if !equalSlices(info.DNSIPv4, []string{"192.0.2.53"}) {
+			t.Fatalf("DNSIPv4 = %v, want [192.0.2.53]", info.DNSIPv4)
+		}
+		if !equalSlices(info.DNSIPv6, []string{"2001:db8::53", "2001:db8::54"}) {
+			t.Fatalf("DNSIPv6 = %v, want [2001:db8::53 2001:db8::54]", info.DNSIPv6)
+		}
+	})
+}

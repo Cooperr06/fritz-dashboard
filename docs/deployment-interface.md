@@ -51,7 +51,7 @@ This document defines the public container deployment contract for `fritz-dashbo
 | Ephemeral tempfs | `tmpfs: [/tmp]` |
 | Exposed port | `8080` (TCP) |
 | Healthcheck command | `["/fritz-dashboard", "-healthcheck"]` (probes `http://127.0.0.1:<port>/api/healthz` and exits `0` on `200`) |
-| Supported architectures | `linux/arm64, linux/amd64` |
+| Supported architectures | `linux/amd64, linux/arm64, linux/arm/v7, linux/riscv64, linux/ppc64le, linux/s390x` |
 
 ---
 

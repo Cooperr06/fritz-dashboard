@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -14,6 +15,85 @@ type enrichedPortMapping struct {
 	fritz.PortMapping
 	DeviceMAC  string `json:"device_mac,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
+}
+
+func sanitizeWANSnapshot(wan *collector.WANSnapshot) {
+	parseAddr := func(raw string) (netip.Addr, bool) {
+		s := strings.TrimSpace(raw)
+		if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+			s = strings.TrimSpace(s[1 : len(s)-1])
+		}
+		if s == "" {
+			return netip.Addr{}, false
+		}
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		addr = addr.Unmap()
+		if !addr.IsValid() || addr.IsUnspecified() {
+			return netip.Addr{}, false
+		}
+		return addr, true
+	}
+
+	origIPv4 := wan.IPv4
+	origIPv6 := wan.IPv6
+
+	wan.IPv4 = ""
+	wan.IPv6 = ""
+	if addr, ok := parseAddr(origIPv4); ok {
+		if addr.Is4() {
+			wan.IPv4 = addr.String()
+		} else if addr.Is6() {
+			wan.IPv6 = addr.String()
+		}
+	}
+	if addr, ok := parseAddr(origIPv6); ok {
+		if addr.Is6() {
+			wan.IPv6 = addr.String()
+		} else if addr.Is4() && wan.IPv4 == "" {
+			wan.IPv4 = addr.String()
+		}
+	}
+
+	if gw, ok := parseAddr(wan.Gateway); ok && gw.Is4() {
+		wan.Gateway = gw.String()
+	} else {
+		wan.Gateway = ""
+	}
+
+	appendUnique := func(dst []string, val string) []string {
+		for _, existing := range dst {
+			if existing == val {
+				return dst
+			}
+		}
+		return append(dst, val)
+	}
+
+	clean4 := []string{}
+	clean6 := []string{}
+	for _, list := range [][]string{wan.DNSIPv4, wan.DNSIPv6} {
+		for _, entry := range list {
+			for _, part := range strings.Split(entry, ",") {
+				addr, ok := parseAddr(part)
+				if !ok {
+					continue
+				}
+				if addr.Is4() {
+					clean4 = appendUnique(clean4, addr.String())
+				} else if addr.Is6() {
+					clean6 = appendUnique(clean6, addr.String())
+				}
+			}
+		}
+	}
+	wan.DNSIPv4 = clean4
+	wan.DNSIPv6 = clean6
+	if wan.PortMappings == nil {
+		wan.PortMappings = []fritz.PortMapping{}
+	}
 }
 
 func (s *Server) handleInternet(w http.ResponseWriter, r *http.Request) {
@@ -51,15 +131,7 @@ func (s *Server) handleInternet(w http.ResponseWriter, r *http.Request) {
 
 	var wan collector.WANSnapshot
 	s.loadJSONSnapshot(ctx, "wan", &wan)
-	if wan.DNSIPv4 == nil {
-		wan.DNSIPv4 = []string{}
-	}
-	if wan.DNSIPv6 == nil {
-		wan.DNSIPv6 = []string{}
-	}
-	if wan.PortMappings == nil {
-		wan.PortMappings = []fritz.PortMapping{}
-	}
+	sanitizeWANSnapshot(&wan)
 
 	var hosts []collector.EnrichedHost
 	s.loadJSONSnapshot(ctx, "hosts", &hosts)

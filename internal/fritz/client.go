@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -126,6 +127,59 @@ type PortMapping struct {
 	LeaseDuration  int    `json:"lease_duration"`
 }
 
+func parseNonZeroAddr(raw string) (netip.Addr, bool) {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" {
+		return netip.Addr{}, false
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsUnspecified() {
+		return netip.Addr{}, false
+	}
+	return addr, true
+}
+
+func appendUniqueStr(dst []string, val string) []string {
+	if val == "" {
+		return dst
+	}
+	for _, existing := range dst {
+		if existing == val {
+			return dst
+		}
+	}
+	return append(dst, val)
+}
+
+func classifyDNS(raw string, dns4, dns6 *[]string) {
+	for _, part := range strings.Split(raw, ",") {
+		addr, ok := parseNonZeroAddr(part)
+		if !ok {
+			continue
+		}
+		if addr.Is4() {
+			*dns4 = appendUniqueStr(*dns4, addr.String())
+		} else if addr.Is6() {
+			*dns6 = appendUniqueStr(*dns6, addr.String())
+		}
+	}
+}
+
+func (c *Client) callIGD2WANIP(ctx context.Context, action string) (map[string]string, error) {
+	fields, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn1", svcIGD2WANIP, action)
+	if err == nil {
+		return fields, nil
+	}
+	return c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn2", svcIGD2WANIP, action)
+}
+
 // GetWANInfo fetches WAN connection info, preferring WANPPPConnection:1 when Connected
 // and falling back to WANIPConnection:1 for Fiber/Cable/DHCP/IP-Client setups.
 func (c *Client) GetWANInfo(ctx context.Context) (*WANInfo, error) {
@@ -156,57 +210,77 @@ func (c *Client) GetWANInfo(ctx context.Context) (*WANInfo, error) {
 	info.Status = fields["NewConnectionStatus"]
 	info.ConnectionType = fields["NewConnectionType"]
 	info.UptimeSeconds = parseInt64(fields["NewUptime"])
-	info.IPv4 = strings.TrimSpace(fields["NewExternalIPAddress"])
-	if info.IPv4 == "0.0.0.0" {
-		info.IPv4 = ""
-	}
-	if rawDNS := strings.TrimSpace(fields["NewDNSServers"]); rawDNS != "" {
-		for _, p := range strings.Split(rawDNS, ",") {
-			if t := strings.TrimSpace(p); t != "" {
-				info.DNSIPv4 = append(info.DNSIPv4, t)
-			}
+	if addr, ok := parseNonZeroAddr(fields["NewExternalIPAddress"]); ok {
+		if addr.Is4() {
+			info.IPv4 = addr.String()
+		} else if addr.Is6() {
+			info.IPv6 = addr.String()
 		}
 	}
+	for _, gwKey := range []string{"NewDefaultGateway", "NewRemoteIPAddress"} {
+		if gw, ok := parseNonZeroAddr(fields[gwKey]); ok && gw.Is4() {
+			info.Gateway = gw.String()
+			break
+		}
+	}
+	classifyDNS(fields["NewDNSServers"], &info.DNSIPv4, &info.DNSIPv6)
 
 	if prov, err := c.TR064.Call(ctx, "/upnp/control/wancommonifconfig1", svcWANCommon, "X_AVM-DE_GetActiveProvider"); err == nil {
 		info.Provider = strings.TrimSpace(prov["NewX_AVM-DE_Provider"])
 	}
 
-	// Best-effort IGD2 IPv6 / DNS / firewall status.
-	if v6, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn2", svcIGD2WANIP, "X_AVM_DE_GetExternalIPv6Address"); err == nil {
-		info.IPv6 = strings.TrimSpace(v6["NewExternalIPv6Address"])
+	// Best-effort IGD2 IPv6 / DNS / firewall status (preferring WANIPConn1 with WANIPConn2 fallback).
+	if v6, err := c.callIGD2WANIP(ctx, "X_AVM_DE_GetExternalIPv6Address"); err == nil {
+		if addr, ok := parseNonZeroAddr(v6["NewExternalIPv6Address"]); ok && addr.Is6() {
+			info.IPv6 = addr.String()
+		}
 	}
-	if pfx, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn2", svcIGD2WANIP, "X_AVM_DE_GetIPv6Prefix"); err == nil {
+	if pfx, err := c.callIGD2WANIP(ctx, "X_AVM_DE_GetIPv6Prefix"); err == nil {
 		addr := strings.TrimSpace(pfx["NewIPv6Prefix"])
 		plen := strings.TrimSpace(pfx["NewPrefixLength"])
-		switch {
-		case addr == "" || (addr == "::" && (plen == "" || plen == "0")):
+		if strings.Contains(addr, "/") {
+			if p, err := netip.ParsePrefix(addr); err == nil && p.Addr().Is6() && !p.Addr().IsUnspecified() {
+				info.IPv6Prefix = p.String()
+			} else {
+				info.IPv6Prefix = ""
+			}
+		} else if a, ok := parseNonZeroAddr(addr); ok && a.Is6() {
+			if n, err := strconv.Atoi(plen); err == nil && n > 0 && n <= 128 {
+				info.IPv6Prefix = a.String() + "/" + strconv.Itoa(n)
+			} else {
+				info.IPv6Prefix = a.String()
+			}
+		} else {
 			info.IPv6Prefix = ""
-		case plen != "" && !strings.Contains(addr, "/"):
-			info.IPv6Prefix = addr + "/" + plen
-		default:
-			info.IPv6Prefix = addr
 		}
 	}
-	if dns4, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn2", svcIGD2WANIP, "X_AVM_DE_GetDNSServer"); err == nil {
-		var list []string
-		if d1 := strings.TrimSpace(dns4["NewIPv4DNSServer1"]); d1 != "" {
-			list = append(list, d1)
-		}
-		if d2 := strings.TrimSpace(dns4["NewIPv4DNSServer2"]); d2 != "" {
-			list = append(list, d2)
-		}
-		if len(list) > 0 {
-			info.DNSIPv4 = list
+	if dns4, err := c.callIGD2WANIP(ctx, "X_AVM_DE_GetDNSServer"); err == nil {
+		igdDNS4 := []string{}
+		classifyDNS(dns4["NewIPv4DNSServer1"], &igdDNS4, &info.DNSIPv6)
+		classifyDNS(dns4["NewIPv4DNSServer2"], &igdDNS4, &info.DNSIPv6)
+		if len(igdDNS4) > 0 {
+			info.DNSIPv4 = igdDNS4
 		}
 	}
-	if dns6, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn2", svcIGD2WANIP, "X_AVM_DE_GetIPv6DNSServer"); err == nil {
-		if d1 := strings.TrimSpace(dns6["NewIPv6DNSServer1"]); d1 != "" {
-			info.DNSIPv6 = append(info.DNSIPv6, d1)
+	if dns6, err := c.callIGD2WANIP(ctx, "X_AVM_DE_GetIPv6DNSServer"); err == nil {
+		igdDNS6 := []string{}
+		classifyDNS(dns6["NewIPv6DNSServer1"], &info.DNSIPv4, &igdDNS6)
+		classifyDNS(dns6["NewIPv6DNSServer2"], &info.DNSIPv4, &igdDNS6)
+		if len(igdDNS6) > 0 {
+			info.DNSIPv6 = igdDNS6
 		}
-		if d2 := strings.TrimSpace(dns6["NewIPv6DNSServer2"]); d2 != "" {
-			info.DNSIPv6 = append(info.DNSIPv6, d2)
+	}
+	if len(info.DNSIPv4) == 0 {
+		if addon, err := c.TR064.Call(ctx, "/upnp/control/wancommonifconfig1", svcWANCommon, "X_AVM-DE_GetAddonInfos"); err == nil {
+			classifyDNS(addon["NewDNSServer1"], &info.DNSIPv4, &info.DNSIPv6)
+			classifyDNS(addon["NewDNSServer2"], &info.DNSIPv4, &info.DNSIPv6)
 		}
+	}
+	if info.DNSIPv4 == nil {
+		info.DNSIPv4 = []string{}
+	}
+	if info.DNSIPv6 == nil {
+		info.DNSIPv6 = []string{}
 	}
 	if fw, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPv6Firewall1", svcIGD2IPv6FW, "GetFirewallStatus"); err == nil {
 		enabled := parseBool(fw["NewFirewallEnabled"])

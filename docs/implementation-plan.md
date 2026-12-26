@@ -207,7 +207,7 @@ Create `.github/workflows/ci.yml` with all GitHub Actions pinned to verified com
    - Always remove the smoke container and temporary data directory.
 3. **`image` job (`Build & Push Image (multi-arch)`, `ubuntu-24.04`, depends on `test` and `container-smoke`):**
    - Runs on pushes to `main` (and version tags `v*`).
-   - Uses QEMU + Docker Buildx to build and push multi-arch **`linux/arm64,linux/amd64`** images to `ghcr.io/${{ github.repository }}` (`latest`, `<sha>`, and semver tags) with GHA layer caching.
+   - Uses native `$BUILDPLATFORM` cross-compilation in Docker Buildx (no QEMU required) to build and push multi-arch **`linux/amd64,linux/arm64,linux/arm/v7,linux/riscv64,linux/ppc64le,linux/s390x`** images to `ghcr.io/${{ github.repository }}` (`latest`, `<sha>`, and semver tags) with scoped GHA layer caching (`scope=smoke` and `scope=image`).
    - Attaches standard OCI image labels (`org.opencontainers.image.source`, `revision`, `version`, `licenses`, `title`, `description`).
    - Authenticates to GHCR with `GITHUB_TOKEN` (`permissions: contents: read, packages: write`).
 

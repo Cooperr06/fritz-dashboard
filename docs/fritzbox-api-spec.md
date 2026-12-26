@@ -78,10 +78,10 @@ Reference specification verified against **FRITZ!OS `8.55` (`259.08.55`)** SCPD 
 | Control URL | Service Type | Action | Key Output Fields |
 | --- | --- | --- | --- |
 | `/igdupnp/control/WANCommonIFC1` | `urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1` | `GetAddonInfos` | `NewByteSendRate`, `NewByteReceiveRate`, `NewX_AVM_DE_TotalBytesSent64`, `NewX_AVM_DE_TotalBytesReceived64`, `NewX_AVM_DE_WANAccessType` |
-| `/igd2upnp/control/WANIPConn2` | `urn:schemas-upnp-org:service:WANIPConnection:2` | `X_AVM_DE_GetExternalIPv6Address` | `NewExternalIPv6Address`, `NewPrefixLength`, `NewValidLifetime`, `NewPreferedLifetime` |
-| `/igd2upnp/control/WANIPConn2` | `urn:schemas-upnp-org:service:WANIPConnection:2` | `X_AVM_DE_GetIPv6Prefix` | `NewIPv6Prefix`, `NewPrefixLength`, `NewValidLifetime`, `NewPreferedLifetime` |
-| `/igd2upnp/control/WANIPConn2` | `urn:schemas-upnp-org:service:WANIPConnection:2` | `X_AVM_DE_GetDNSServer` | `NewIPv4DNSServer1`, `NewIPv4DNSServer2` |
-| `/igd2upnp/control/WANIPConn2` | `urn:schemas-upnp-org:service:WANIPConnection:2` | `X_AVM_DE_GetIPv6DNSServer` | `NewIPv6DNSServer1`, `NewIPv6DNSServer2`, `NewValidLifetime` |
+| `/igd2upnp/control/WANIPConn1` (fallback `/igd2upnp/control/WANIPConn2`) | `urn:schemas-upnp-org:service:WANIPConnection:2` | `X_AVM_DE_GetExternalIPv6Address` | `NewExternalIPv6Address`, `NewPrefixLength`, `NewValidLifetime`, `NewPreferedLifetime` |
+| `/igd2upnp/control/WANIPConn1` (fallback `/igd2upnp/control/WANIPConn2`) | `urn:schemas-upnp-org:service:WANIPConnection:2` | `X_AVM_DE_GetIPv6Prefix` | `NewIPv6Prefix`, `NewPrefixLength`, `NewValidLifetime`, `NewPreferedLifetime` |
+| `/igd2upnp/control/WANIPConn1` (fallback `/igd2upnp/control/WANIPConn2`) | `urn:schemas-upnp-org:service:WANIPConnection:2` | `X_AVM_DE_GetDNSServer` | `NewIPv4DNSServer1`, `NewIPv4DNSServer2` |
+| `/igd2upnp/control/WANIPConn1` (fallback `/igd2upnp/control/WANIPConn2`) | `urn:schemas-upnp-org:service:WANIPConnection:2` | `X_AVM_DE_GetIPv6DNSServer` | `NewIPv6DNSServer1`, `NewIPv6DNSServer2`, `NewValidLifetime` |
 | `/igd2upnp/control/WANIPv6Firewall1` | `urn:schemas-upnp-org:service:WANIPv6FirewallControl:1` | `GetFirewallStatus` | `NewFirewallEnabled`, `NewInboundPinholeAllowed` |
 
 ---
@@ -188,3 +188,6 @@ xhr=1&sid=<sid>&page=ecoStat
 
 7. **`X_AVM-DE_Homeauto:1` SOAP fault `713`:**
    Error code `713` (`SpecifiedArrayIndexInvalid`) indicates either zero Smart Home devices (when returned at `NewIndex=0`) or the normal end of the list (when returned at `NewIndex=i > 0`). Treat it as clean loop termination, not a collector failure.
+
+8. **Mixed IPv4/IPv6 values in WAN addressing & DNS fields:**
+   On dual-stack or IPv6-dominant FRITZ!Box setups, `WANPPPConnection:1#GetInfo` / `WANIPConnection:1#GetInfo` may return IPv6 addresses inside `NewDNSServers` (or even `NewExternalIPAddress`). In addition, `igd2desc.xml` exposes `WANIPConnection:2` at `/igd2upnp/control/WANIPConn1` on standard FRITZ!OS releases rather than `/igd2upnp/control/WANIPConn2`. Always parse and partition external IPs, gateways, and DNS servers strictly by IP family (`netip.ParseAddr`, `Unmap()`, rejecting `0.0.0.0` / `::`), try `/igd2upnp/control/WANIPConn1` before falling back to `/igd2upnp/control/WANIPConn2`, and fall back to `WANCommonInterfaceConfig:1#X_AVM-DE_GetAddonInfos` (`NewDNSServer1`, `NewDNSServer2`) when no IPv4 DNS resolvers were found.

@@ -1173,3 +1173,70 @@ func TestDevicesAndDetailMatchMeshInterfaceMACs(t *testing.T) {
 		t.Fatalf("unexpected detail mesh object via interface MAC: %+v", detResp.Mesh)
 	}
 }
+
+func TestHandleInternetAndOverviewSanitizeLegacyMixedIPv4IPv6Snapshot(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "wan_sanitize.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Unix()
+	_ = st.SaveSnapshot(ctx, "wan", []byte(`{
+		"status":"Connected",
+		"ipv4":"2001:db8::42",
+		"gateway":"2001:db8::1",
+		"dns_ipv4":["2001:db8::53","192.0.2.53","0.0.0.0"],
+		"ipv6":"",
+		"dns_ipv6":["::"],
+		"port_mappings":[]
+	}`), now)
+
+	srv := NewServer(st, nil, nil, nil, nil, nil)
+
+	recNet := httptest.NewRecorder()
+	srv.handleInternet(recNet, httptest.NewRequest(http.MethodGet, "/api/internet?range=24h", nil))
+	if recNet.Code != http.StatusOK {
+		t.Fatalf("handleInternet = %d body=%s", recNet.Code, recNet.Body.String())
+	}
+	var netResp struct {
+		Addressing struct {
+			IPv4    string   `json:"ipv4"`
+			Gateway string   `json:"gateway"`
+			DNSIPv4 []string `json:"dns_ipv4"`
+			IPv6    string   `json:"ipv6"`
+			DNSIPv6 []string `json:"dns_ipv6"`
+		} `json:"addressing"`
+	}
+	if err := json.Unmarshal(recNet.Body.Bytes(), &netResp); err != nil {
+		t.Fatalf("unmarshal internet: %v", err)
+	}
+	addr := netResp.Addressing
+	if addr.IPv4 != "" || addr.Gateway != "" || addr.IPv6 != "2001:db8::42" {
+		t.Fatalf("unexpected sanitized addressing: %+v", addr)
+	}
+	if len(addr.DNSIPv4) != 1 || addr.DNSIPv4[0] != "192.0.2.53" {
+		t.Fatalf("dns_ipv4 = %v, want [192.0.2.53]", addr.DNSIPv4)
+	}
+	if len(addr.DNSIPv6) != 1 || addr.DNSIPv6[0] != "2001:db8::53" {
+		t.Fatalf("dns_ipv6 = %v, want [2001:db8::53]", addr.DNSIPv6)
+	}
+
+	recOv := httptest.NewRecorder()
+	srv.handleOverview(recOv, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	if recOv.Code != http.StatusOK {
+		t.Fatalf("handleOverview = %d body=%s", recOv.Code, recOv.Body.String())
+	}
+	var ovResp struct {
+		Internet struct {
+			IPv4 string `json:"ipv4"`
+		} `json:"internet"`
+	}
+	if err := json.Unmarshal(recOv.Body.Bytes(), &ovResp); err != nil {
+		t.Fatalf("unmarshal overview: %v", err)
+	}
+	if ovResp.Internet.IPv4 != "" {
+		t.Fatalf("overview internet.ipv4 = %q, want empty", ovResp.Internet.IPv4)
+	}
+}
