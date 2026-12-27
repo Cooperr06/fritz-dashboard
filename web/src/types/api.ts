@@ -128,15 +128,41 @@ export interface InternetResponse {
     ipv6_prefix: string;
     dns_ipv6: string[];
     ipv6_firewall_enabled: boolean | null;
+    connection_type?: string;
+    access_type?: string;
+    physical_link_status?: string;
+    last_connection_error?: string;
+    nat_enabled?: boolean | null;
+    dslite_active?: boolean | null;
+    ipv6_status?: string;
+    ipv6_uptime_seconds?: number;
+    ipv6_inbound_pinhole_allowed?: boolean | null;
     ddns: {
       enabled: boolean;
       provider: string;
       domain: string;
       status: string;
+      status_ipv4?: string;
+      status_ipv6?: string;
+      mode?: string;
     };
     myfritz: {
       enabled: boolean;
       state: string;
+      dyndns_name?: string;
+      device_registered?: boolean;
+    };
+    remote_access?: {
+      enabled?: boolean | null;
+      port?: number;
+      lets_encrypt_enabled?: boolean | null;
+      lets_encrypt_state?: string;
+    };
+    fallback_protection?: {
+      mode?: string;
+      active?: boolean;
+      primary_access?: string;
+      secondary_access?: string;
     };
   };
   port_mappings: Array<{
@@ -176,6 +202,16 @@ export interface DslSnapshot {
   es_down: number;
   ses_down: number;
   retrains: number;
+  status?: string;
+  modulation?: string;
+  profile?: string;
+  data_path?: string;
+  power_down_dbm?: number;
+  power_up_dbm?: number;
+  atur_vendor?: string;
+  atur_country?: string;
+  diagnose_state?: string;
+  cable_nok_distance?: number | null;
 }
 
 export interface DslSeriesPoint extends DslSnapshot {
@@ -222,6 +258,11 @@ export interface NetworkHost {
   vpn?: boolean;
   first_seen?: number;
   last_seen: number;
+  address_source?: string;
+  lease_time_remaining?: number;
+  port?: number;
+  update_available?: boolean;
+  wan_blocked?: boolean;
 }
 
 export interface NetworkResponse {
@@ -251,6 +292,8 @@ export interface NetworkResponse {
     }>;
     bytes_rx: number;
     bytes_tx: number;
+    packets_rx?: number;
+    packets_tx?: number;
     errors_rx: number | null;
     errors_tx: number | null;
   };
@@ -261,7 +304,16 @@ export interface NetworkResponse {
     subnet_mask: string;
     gateway: string;
     domain: string;
+    dns_servers?: string;
+    dhcp_relay?: boolean;
   };
+  powerline?: Array<{
+    mac: string;
+    active: boolean;
+    name: string;
+    model: string;
+    update_available?: boolean;
+  }>;
   hosts: NetworkHost[];
   transitions: Array<{
     ts: number;
@@ -290,6 +342,12 @@ export interface WifiRadio {
   tx_errors: number | null;
   rx_errors: number | null;
   client_count: number;
+  max_bit_rate?: string;
+  mac_filter_enabled?: boolean;
+  user_isolation?: boolean;
+  wps_mode?: string;
+  wps_status?: string;
+  iptv_optimized?: boolean;
 }
 
 export interface WifiStation {
@@ -301,6 +359,7 @@ export interface WifiStation {
   signal_dbm: number | null;
   rx_mbps: number;
   tx_mbps: number;
+  channel_width?: number;
 }
 
 export interface WifiResponse {
@@ -324,14 +383,28 @@ export interface SystemResponse {
     fritz_os: string;
     update_available: boolean;
     uptime_seconds: number;
+    manufacturer?: string;
+    available_version?: string;
+    update_state?: string;
+    auto_update_mode?: string;
+    build_type?: string;
+    last_fw_version?: string;
   };
   time: {
     local_time: string;
     timezone: string;
     ntp_server: string;
+    ntp_server_2?: string;
+    daylight_savings_used?: boolean;
   };
   storage: {
     nas_enabled: boolean;
+    ftp_enabled?: boolean;
+    ftp_status?: string;
+    smb_enabled?: boolean;
+    ftp_wan_enabled?: boolean;
+    ftp_wan_ssl_only?: boolean;
+    ftp_wan_port?: number;
     devices: Array<{
       name: string;
       type: string;
@@ -339,6 +412,18 @@ export interface SystemResponse {
       capacity_bytes?: number;
       used_bytes?: number;
     }>;
+  };
+  services?: {
+    upnp_enabled?: boolean | null;
+    upnp_media_server?: boolean | null;
+    webdav_enabled?: boolean | null;
+    webdav_mountpoint?: string;
+    two_factor_enabled?: boolean | null;
+    remote_access_enabled?: boolean | null;
+    lets_encrypt_enabled?: boolean | null;
+    lets_encrypt_state?: string;
+    tr069_upgrades_managed?: boolean | null;
+    tr069_periodic_inform?: boolean | null;
   };
   collectors: Array<{
     tier: string;
@@ -390,6 +475,20 @@ export interface TelephonyResponse {
     name: string;
     model: string;
     status: string;
+    update_available?: boolean;
+  }>;
+  clients?: Array<{
+    phone_name: string;
+    internal_number: string;
+    external_registration?: boolean;
+  }>;
+  deflections?: Array<{
+    id: number;
+    enabled: boolean;
+    type: string;
+    number: string;
+    deflection_to_number: string;
+    mode: string;
   }>;
   tam: Array<{
     index: number;
@@ -422,6 +521,12 @@ export interface SmartHomeResponse {
     temp_c: number | null;
     target_temp_c: number | null;
     hkr_state?: string;
+    firmware_version?: string;
+    manufacturer?: string;
+    switch_mode?: string;
+    switch_lock?: boolean;
+    comfort_temp_c?: number | null;
+    eco_temp_c?: number | null;
   }>;
 }
 

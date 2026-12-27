@@ -571,6 +571,8 @@ export function DeviceDetailPage({
                 </StatusPill>
                 {host?.guest ? <StatusPill tone="amber">Guest</StatusPill> : null}
                 {host?.vpn ? <StatusPill tone="slate">VPN</StatusPill> : null}
+                {host?.update_available ? <StatusPill tone="amber">Update available</StatusPill> : null}
+                {host?.wan_blocked ? <StatusPill tone="rose">WAN Blocked</StatusPill> : null}
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-x-3 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
                 <span>{data.mac}</span>
@@ -625,7 +627,25 @@ export function DeviceDetailPage({
             {band ? (
               <span className="text-slate-500 dark:text-slate-400">{normalizeBandLabel(band)}</span>
             ) : null}
+            {!isWifi && host?.port && host.port > 0 ? (
+              <span className="font-mono text-slate-500 tabular-nums dark:text-slate-400">
+                LAN Port {host.port}
+              </span>
+            ) : null}
           </div>
+          {host?.address_source?.trim() ||
+          (host?.lease_time_remaining && host.lease_time_remaining > 0) ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+              {host?.address_source?.trim() ? (
+                <span className="uppercase">{host.address_source.trim()}</span>
+              ) : null}
+              {host?.lease_time_remaining && host.lease_time_remaining > 0 ? (
+                <span className="font-mono">
+                  Lease: {formatDuration(host.lease_time_remaining)}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
         </Card>
 
         <Card className="p-5">

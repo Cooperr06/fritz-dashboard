@@ -936,22 +936,64 @@ func TestGetWANInfoSeparatesIPv4AndIPv6AndSupportsWANIPConn1(t *testing.T) {
 		return true
 	}
 
-	t.Run("IGD2 WANIPConn1 with mixed NewDNSServers", func(t *testing.T) {
+	t.Run("IGD2 WANIPConn2 primary with mixed NewDNSServers and firewall/WAN fields", func(t *testing.T) {
+		var sawConn2, sawConn1 atomic.Bool
 		trSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sa := r.Header.Get("SOAPAction")
 			switch {
 			case strings.Contains(sa, "WANPPPConnection:1#GetInfo"):
 				_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
-					"NewConnectionStatus":  "Connected",
-					"NewConnectionType":    "IP_Routed",
-					"NewUptime":            "1234",
-					"NewExternalIPAddress": "198.51.100.10",
-					"NewRemoteIPAddress":   "198.51.100.1",
-					"NewDNSServers":        "2001:db8::53, 192.0.2.53, 2001:db8::54",
+					"NewConnectionStatus":              "Connected",
+					"NewConnectionType":                "IP_Routed",
+					"NewLastConnectionError":           "ERROR_NONE",
+					"NewNATEnabled":                    "1",
+					"NewUptime":                        "1234",
+					"NewExternalIPAddress":             "198.51.100.10",
+					"NewRemoteIPAddress":               "198.51.100.1",
+					"NewDNSServers":                    "2001:db8::53, 192.0.2.53, 2001:db8::54",
+					"NewX_AVM-DE_IPv6ConnectionStatus": "Connected",
+					"NewX_AVM-DE_IPv6Uptime":           "987",
 				}))
 			case strings.Contains(sa, "X_AVM-DE_GetActiveProvider"):
 				_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetActiveProvider", map[string]string{
 					"NewX_AVM-DE_Provider": "Example ISP",
+				}))
+			case strings.Contains(sa, "GetCommonLinkProperties"):
+				_, _ = io.WriteString(w, soapOK("GetCommonLinkProperties", map[string]string{
+					"NewWANAccessType":      "DSL",
+					"NewPhysicalLinkStatus": "Up",
+				}))
+			case strings.Contains(sa, "X_AVM-DE_GetFallbackProtectionInfo"):
+				_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetFallbackProtectionInfo", map[string]string{
+					"NewX_AVM-DE_FallbackMode":    "Automatic",
+					"NewX_AVM-DE_FallbackActive":  "0",
+					"NewX_AVM-DE_PrimaryAccess":   "DSL",
+					"NewX_AVM-DE_SecondaryAccess": "LTE",
+				}))
+			case strings.Contains(sa, "X_AVM-DE_RemoteAccess:1#GetDDNSInfo"):
+				_, _ = io.WriteString(w, soapOK("GetDDNSInfo", map[string]string{
+					"NewEnabled":      "1",
+					"NewProviderName": "example-ddns",
+					"NewDomain":       "router.example.test",
+					"NewStatusIPv4":   "account updated",
+					"NewStatusIPv6":   "account updated",
+					"NewMode":         "ddns_both",
+					"NewUsername":     "must-not-be-stored",
+				}))
+			case strings.Contains(sa, "X_AVM-DE_RemoteAccess:1#GetInfo"):
+				_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+					"NewEnabled":            "1",
+					"NewPort":               "443",
+					"NewLetsEncryptEnabled": "1",
+					"NewLetsEncryptState":   "installed",
+					"NewUsername":           "must-not-be-stored",
+				}))
+			case strings.Contains(sa, "X_AVM-DE_MyFritz:1#GetInfo"):
+				_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+					"NewEnabled":          "1",
+					"NewState":            "registered",
+					"NewDynDNSName":       "example.myfritz.test",
+					"NewDeviceRegistered": "1",
 				}))
 			case strings.Contains(sa, "GetPortMappingNumberOfEntries"):
 				_, _ = io.WriteString(w, soapOK("GetPortMappingNumberOfEntries", map[string]string{
@@ -964,30 +1006,43 @@ func TestGetWANInfoSeparatesIPv4AndIPv6AndSupportsWANIPConn1(t *testing.T) {
 		defer trSrv.Close()
 
 		igdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sa := r.Header.Get("SOAPAction")
 			if r.URL.Path == "/igd2upnp/control/WANIPConn2" {
+				sawConn2.Store(true)
+			}
+			if r.URL.Path == "/igd2upnp/control/WANIPConn1" {
+				sawConn1.Store(true)
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			sa := r.Header.Get("SOAPAction")
 			switch {
-			case r.URL.Path == "/igd2upnp/control/WANIPConn1" && strings.Contains(sa, "X_AVM_DE_GetExternalIPv6Address"):
+			case r.URL.Path == "/igd2upnp/control/WANIPConn2" && strings.Contains(sa, "X_AVM_DE_GetExternalIPv6Address"):
 				_, _ = io.WriteString(w, soapOK("X_AVM_DE_GetExternalIPv6Address", map[string]string{
 					"NewExternalIPv6Address": "2001:db8:1::10",
 				}))
-			case r.URL.Path == "/igd2upnp/control/WANIPConn1" && strings.Contains(sa, "X_AVM_DE_GetIPv6Prefix"):
+			case r.URL.Path == "/igd2upnp/control/WANIPConn2" && strings.Contains(sa, "X_AVM_DE_GetIPv6Prefix"):
 				_, _ = io.WriteString(w, soapOK("X_AVM_DE_GetIPv6Prefix", map[string]string{
 					"NewIPv6Prefix":   "2001:db8:2::",
 					"NewPrefixLength": "56",
 				}))
-			case r.URL.Path == "/igd2upnp/control/WANIPConn1" && strings.Contains(sa, "X_AVM_DE_GetDNSServer"):
+			case r.URL.Path == "/igd2upnp/control/WANIPConn2" && strings.Contains(sa, "X_AVM_DE_GetDNSServer"):
 				_, _ = io.WriteString(w, soapOK("X_AVM_DE_GetDNSServer", map[string]string{
 					"NewIPv4DNSServer1": "192.0.2.1",
 					"NewIPv4DNSServer2": "192.0.2.2",
 				}))
-			case r.URL.Path == "/igd2upnp/control/WANIPConn1" && strings.Contains(sa, "X_AVM_DE_GetIPv6DNSServer"):
+			case r.URL.Path == "/igd2upnp/control/WANIPConn2" && strings.Contains(sa, "X_AVM_DE_GetIPv6DNSServer"):
 				_, _ = io.WriteString(w, soapOK("X_AVM_DE_GetIPv6DNSServer", map[string]string{
 					"NewIPv6DNSServer1": "2001:db8::1",
 					"NewIPv6DNSServer2": "2001:db8::2",
+				}))
+			case r.URL.Path == "/igd2upnp/control/WANCommonIFC1" && strings.Contains(sa, "X_AVM_DE_GetDsliteStatus"):
+				_, _ = io.WriteString(w, soapOK("X_AVM_DE_GetDsliteStatus", map[string]string{
+					"NewX_AVM_DE_DsliteStatus": "0",
+				}))
+			case r.URL.Path == "/igd2upnp/control/WANIPv6Firewall1" && strings.Contains(sa, "GetFirewallStatus"):
+				_, _ = io.WriteString(w, soapOK("GetFirewallStatus", map[string]string{
+					"FirewallEnabled":       "1",
+					"InboundPinholeAllowed": "0",
 				}))
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -1006,28 +1061,56 @@ func TestGetWANInfoSeparatesIPv4AndIPv6AndSupportsWANIPConn1(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetWANInfo: %v", err)
 		}
-		if info.IPv4 != "198.51.100.10" {
-			t.Fatalf("IPv4 = %q, want 198.51.100.10", info.IPv4)
+		if !sawConn2.Load() || sawConn1.Load() {
+			t.Fatalf("expected WANIPConn2 primary without WANIPConn1 fallback (conn2=%v conn1=%v)", sawConn2.Load(), sawConn1.Load())
 		}
-		if info.Gateway != "198.51.100.1" {
-			t.Fatalf("Gateway = %q, want 198.51.100.1", info.Gateway)
+		if info.IPv4 != "198.51.100.10" || info.Gateway != "198.51.100.1" {
+			t.Fatalf("unexpected IPv4/GW: ipv4=%q gw=%q", info.IPv4, info.Gateway)
+		}
+		if info.AccessType != "DSL" || info.PhysicalLinkStatus != "Up" || info.LastConnectionError != "ERROR_NONE" {
+			t.Fatalf("unexpected link fields: access=%q phys=%q err=%q", info.AccessType, info.PhysicalLinkStatus, info.LastConnectionError)
+		}
+		if info.NATEnabled == nil || !*info.NATEnabled {
+			t.Fatalf("NATEnabled = %v, want true", info.NATEnabled)
+		}
+		if info.DSLiteActive == nil || *info.DSLiteActive {
+			t.Fatalf("DSLiteActive = %v, want false", info.DSLiteActive)
+		}
+		if info.IPv6Status != "Connected" || info.IPv6UptimeSeconds != 987 {
+			t.Fatalf("unexpected IPv6 status/uptime: %q %d", info.IPv6Status, info.IPv6UptimeSeconds)
+		}
+		if info.IPv6FirewallEnabled == nil || !*info.IPv6FirewallEnabled {
+			t.Fatalf("IPv6FirewallEnabled = %v, want true", info.IPv6FirewallEnabled)
+		}
+		if info.IPv6InboundPinholeAllowed == nil || *info.IPv6InboundPinholeAllowed {
+			t.Fatalf("IPv6InboundPinholeAllowed = %v, want false", info.IPv6InboundPinholeAllowed)
+		}
+		if info.DDNSStatusIPv4 != "account updated" || info.DDNSStatusIPv6 != "account updated" || info.DDNSMode != "ddns_both" {
+			t.Fatalf("unexpected DDNS fields: v4=%q v6=%q mode=%q", info.DDNSStatusIPv4, info.DDNSStatusIPv6, info.DDNSMode)
+		}
+		if info.RemoteAccessEnabled == nil || !*info.RemoteAccessEnabled || info.RemoteAccessPort != 443 || info.LetsEncryptEnabled == nil || !*info.LetsEncryptEnabled || info.LetsEncryptState != "installed" {
+			t.Fatalf("unexpected remote access fields: %+v", info)
+		}
+		if info.MyFritzDynDNSName != "example.myfritz.test" || !info.MyFritzRegistered {
+			t.Fatalf("unexpected myfritz fields: %q %v", info.MyFritzDynDNSName, info.MyFritzRegistered)
+		}
+		if info.FallbackMode != "Automatic" || info.FallbackActive || info.FallbackPrimary != "DSL" || info.FallbackSecondary != "LTE" {
+			t.Fatalf("unexpected fallback fields: mode=%q active=%v primary=%q secondary=%q", info.FallbackMode, info.FallbackActive, info.FallbackPrimary, info.FallbackSecondary)
 		}
 		if !equalSlices(info.DNSIPv4, []string{"192.0.2.1", "192.0.2.2"}) {
 			t.Fatalf("DNSIPv4 = %v, want [192.0.2.1 192.0.2.2]", info.DNSIPv4)
 		}
-		if info.IPv6 != "2001:db8:1::10" {
-			t.Fatalf("IPv6 = %q, want 2001:db8:1::10", info.IPv6)
-		}
-		if info.IPv6Prefix != "2001:db8:2::/56" {
-			t.Fatalf("IPv6Prefix = %q, want 2001:db8:2::/56", info.IPv6Prefix)
+		if info.IPv6 != "2001:db8:1::10" || info.IPv6Prefix != "2001:db8:2::/56" {
+			t.Fatalf("unexpected IPv6/prefix: %q %q", info.IPv6, info.IPv6Prefix)
 		}
 		if !equalSlices(info.DNSIPv6, []string{"2001:db8::1", "2001:db8::2"}) {
 			t.Fatalf("DNSIPv6 = %v, want [2001:db8::1 2001:db8::2]", info.DNSIPv6)
 		}
 	})
 
-	t.Run("IPv6 in NewExternalIPAddress and NewDNSServers with AddonInfos fallback", func(t *testing.T) {
-		var sawConn1, sawConn2 atomic.Bool
+	t.Run("DS-Lite fallback via WANIPConn1 and IGD GetAddonInfos", func(t *testing.T) {
+		var sawConn2, sawConn1, sawIGD2Common, sawIGD1Common atomic.Bool
+		var sawTR064Addon atomic.Bool
 		trSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sa := r.Header.Get("SOAPAction")
 			switch {
@@ -1041,10 +1124,8 @@ func TestGetWANInfoSeparatesIPv4AndIPv6AndSupportsWANIPConn1(t *testing.T) {
 					"NewDNSServers":        "2001:db8::53, 2001:db8::54",
 				}))
 			case strings.Contains(sa, "X_AVM-DE_GetAddonInfos"):
-				_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetAddonInfos", map[string]string{
-					"NewDNSServer1": "192.0.2.53",
-					"NewDNSServer2": "0.0.0.0",
-				}))
+				sawTR064Addon.Store(true)
+				w.WriteHeader(http.StatusNotFound)
 			case strings.Contains(sa, "GetPortMappingNumberOfEntries"):
 				_, _ = io.WriteString(w, soapOK("GetPortMappingNumberOfEntries", map[string]string{
 					"NewPortMappingNumberOfEntries": "0",
@@ -1056,13 +1137,43 @@ func TestGetWANInfoSeparatesIPv4AndIPv6AndSupportsWANIPConn1(t *testing.T) {
 		defer trSrv.Close()
 
 		igdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/igd2upnp/control/WANIPConn1" {
-				sawConn1.Store(true)
-			}
-			if r.URL.Path == "/igd2upnp/control/WANIPConn2" {
+			sa := r.Header.Get("SOAPAction")
+			switch r.URL.Path {
+			case "/igd2upnp/control/WANIPConn2":
 				sawConn2.Store(true)
+				w.WriteHeader(http.StatusNotFound)
+			case "/igd2upnp/control/WANIPConn1":
+				sawConn1.Store(true)
+				if strings.Contains(sa, "GetExternalIPAddress") {
+					_, _ = io.WriteString(w, soapOK("GetExternalIPAddress", map[string]string{
+						"NewExternalIPAddress": "198.51.100.77",
+					}))
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			case "/igd2upnp/control/WANCommonIFC1":
+				sawIGD2Common.Store(true)
+				w.WriteHeader(http.StatusNotFound)
+			case "/igdupnp/control/WANCommonIFC1":
+				sawIGD1Common.Store(true)
+				if strings.Contains(sa, "GetAddonInfos") {
+					_, _ = io.WriteString(w, soapOK("GetAddonInfos", map[string]string{
+						"NewDNSServer1":             "192.0.2.53",
+						"NewDNSServer2":             "0.0.0.0",
+						"NewX_AVM_DE_WANAccessType": "Cable",
+					}))
+					return
+				}
+				if strings.Contains(sa, "X_AVM_DE_GetDsliteStatus") {
+					_, _ = io.WriteString(w, soapOK("X_AVM_DE_GetDsliteStatus", map[string]string{
+						"NewX_AVM_DE_DsliteStatus": "1",
+					}))
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			default:
+				w.WriteHeader(http.StatusNotFound)
 			}
-			w.WriteHeader(http.StatusNotFound)
 		}))
 		defer igdSrv.Close()
 
@@ -1077,11 +1188,23 @@ func TestGetWANInfoSeparatesIPv4AndIPv6AndSupportsWANIPConn1(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetWANInfo: %v", err)
 		}
-		if !sawConn1.Load() || !sawConn2.Load() {
-			t.Fatalf("expected WANIPConn1 then WANIPConn2 fallback (conn1=%v conn2=%v)", sawConn1.Load(), sawConn2.Load())
+		if !sawConn2.Load() || !sawConn1.Load() {
+			t.Fatalf("expected WANIPConn2 then WANIPConn1 fallback (conn2=%v conn1=%v)", sawConn2.Load(), sawConn1.Load())
 		}
-		if info.IPv4 != "" {
-			t.Fatalf("IPv4 = %q, want empty", info.IPv4)
+		if !sawIGD2Common.Load() || !sawIGD1Common.Load() {
+			t.Fatalf("expected /igd2upnp/control/WANCommonIFC1 then /igdupnp/control/WANCommonIFC1 fallback")
+		}
+		if sawTR064Addon.Load() {
+			t.Fatalf("must use IGD GetAddonInfos, not TR-064 X_AVM-DE_GetAddonInfos")
+		}
+		if info.IPv4 != "198.51.100.77" {
+			t.Fatalf("IPv4 = %q, want 198.51.100.77", info.IPv4)
+		}
+		if info.AccessType != "Cable" {
+			t.Fatalf("AccessType = %q, want Cable", info.AccessType)
+		}
+		if info.DSLiteActive == nil || !*info.DSLiteActive {
+			t.Fatalf("DSLiteActive = %v, want true", info.DSLiteActive)
 		}
 		if info.Gateway != "" {
 			t.Fatalf("Gateway = %q, want empty", info.Gateway)
@@ -1096,4 +1219,397 @@ func TestGetWANInfoSeparatesIPv4AndIPv6AndSupportsWANIPConn1(t *testing.T) {
 			t.Fatalf("DNSIPv6 = %v, want [2001:db8::53 2001:db8::54]", info.DNSIPv6)
 		}
 	})
+}
+
+func TestGetDSLMetricsExtendedAndDiagnose(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sa := r.Header.Get("SOAPAction")
+		switch {
+		case strings.Contains(sa, "WANDSLInterfaceConfig:1#GetInfo"):
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewEnable":             "1",
+				"NewStatus":             "Up",
+				"NewDataPath":           "Fast",
+				"NewDownstreamCurrRate": "100000",
+				"NewUpstreamCurrRate":   "40000",
+			}))
+		case strings.Contains(sa, "X_AVM-DE_GetDSLInfo"):
+			_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetDSLInfo", map[string]string{
+				"NewModulationType": "VDSL2",
+				"NewCurrentProfile": "17a",
+				"NewATURVendor":     "AVM",
+				"NewATURCountry":    "0400",
+			}))
+		case strings.Contains(sa, "X_AVM-DE_GetDSLDiagnoseInfo"):
+			_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetDSLDiagnoseInfo", map[string]string{
+				"NewX_AVM-DE_DSLDiagnoseState": "NO_ERROR",
+				"NewX_AVM-DE_CableNokDistance": "12",
+			}))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	h, p := hostAndPort(t, srv.URL)
+	cli := NewClient(NewTR064Client(h, p, "u", "p", "", true, 5*time.Second), NewIGDClient(h, p, 5*time.Second))
+	dsl, err := cli.GetDSLMetrics(context.Background())
+	if err != nil {
+		t.Fatalf("GetDSLMetrics: %v", err)
+	}
+	if dsl.DataPath != "Fast" || dsl.ATURVendor != "AVM" || dsl.ATURCountry != "0400" || dsl.ModulationType != "VDSL2" || dsl.CurrentProfile != "17a" {
+		t.Fatalf("unexpected DSL metadata: %+v", dsl)
+	}
+	if dsl.DiagnoseState != "NO_ERROR" || dsl.CableNokDistance == nil || *dsl.CableNokDistance != 12 {
+		t.Fatalf("unexpected DSL diagnose info: state=%q dist=%v", dsl.DiagnoseState, dsl.CableNokDistance)
+	}
+}
+
+func TestGetLANAndDHCPPrimaryPathAndDecoupledDHCP(t *testing.T) {
+	t.Run("lanethernetifcfg primary path", func(t *testing.T) {
+		var sawShort, sawLong atomic.Bool
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/upnp/control/lanethernetifcfg":
+				sawShort.Store(true)
+				if strings.Contains(r.Header.Get("SOAPAction"), "GetStatistics") {
+					_, _ = io.WriteString(w, soapOK("GetStatistics", map[string]string{
+						"NewBytesReceived":   "1000",
+						"NewBytesSent":       "2000",
+						"NewPacketsReceived": "10",
+						"NewPacketsSent":     "20",
+					}))
+					return
+				}
+				_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+					"NewEnable":     "1",
+					"NewStatus":     "Up",
+					"NewMaxBitRate": "1000",
+					"NewDuplexMode": "Full",
+					"NewMACAddress": "02:00:00:00:00:01",
+				}))
+			case "/upnp/control/lanethernetifconfig":
+				sawLong.Store(true)
+				w.WriteHeader(http.StatusNotFound)
+			case "/upnp/control/lanhostconfigmgm":
+				_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+					"NewDHCPServerEnable": "1",
+					"NewDHCPRelay":        "0",
+					"NewDNSServers":       "192.0.2.1",
+					"NewMinAddress":       "192.0.2.20",
+					"NewMaxAddress":       "192.0.2.200",
+					"NewSubnetMask":       "255.255.255.0",
+					"NewIPRouters":        "192.0.2.1",
+					"NewDomainName":       "fritz.box",
+				}))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		h, p := hostAndPort(t, srv.URL)
+		cli := NewClient(NewTR064Client(h, p, "u", "p", "", true, 5*time.Second), NewIGDClient(h, p, 5*time.Second))
+		eth, stats, dhcp, err := cli.GetLANAndDHCP(context.Background())
+		if err != nil {
+			t.Fatalf("GetLANAndDHCP: %v", err)
+		}
+		if !sawShort.Load() || sawLong.Load() {
+			t.Fatalf("expected /upnp/control/lanethernetifcfg primary only (short=%v long=%v)", sawShort.Load(), sawLong.Load())
+		}
+		if eth["NewStatus"] != "Up" || stats["NewPacketsReceived"] != "10" || dhcp["NewDNSServers"] != "192.0.2.1" {
+			t.Fatalf("unexpected LAN/DHCP result: eth=%v stats=%v dhcp=%v", eth, stats, dhcp)
+		}
+	})
+
+	t.Run("DHCP succeeds when ethernet fails", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/upnp/control/lanhostconfigmgm" {
+				_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+					"NewDHCPServerEnable": "1",
+					"NewMinAddress":       "192.0.2.10",
+					"NewMaxAddress":       "192.0.2.50",
+				}))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		h, p := hostAndPort(t, srv.URL)
+		cli := NewClient(NewTR064Client(h, p, "u", "p", "", true, 5*time.Second), NewIGDClient(h, p, 5*time.Second))
+		eth, _, dhcp, err := cli.GetLANAndDHCP(context.Background())
+		if err != nil {
+			t.Fatalf("expected nil error when DHCP succeeds, got %v", err)
+		}
+		if eth != nil || dhcp == nil || dhcp["NewMinAddress"] != "192.0.2.10" {
+			t.Fatalf("unexpected result: eth=%v dhcp=%v", eth, dhcp)
+		}
+	})
+}
+
+func TestGetWLANRadiosExtendedFields(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sa := r.Header.Get("SOAPAction")
+		switch {
+		case r.URL.Path == "/wlan_list.lua":
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><List>
+				<Item>
+					<AssociatedDeviceIndex>1</AssociatedDeviceIndex>
+					<AssociatedDeviceMACAddress>02:00:00:00:00:aa</AssociatedDeviceMACAddress>
+					<AssociatedDeviceIPAddress>192.0.2.40</AssociatedDeviceIPAddress>
+					<X_AVM-DE_Speed>1200</X_AVM-DE_Speed>
+					<X_AVM-DE_SpeedRX>866</X_AVM-DE_SpeedRX>
+					<X_AVM-DE_ChannelWidth>160</X_AVM-DE_ChannelWidth>
+					<X_AVM-DE_SignalStrength>82</X_AVM-DE_SignalStrength>
+				</Item>
+			</List>`)
+		case strings.Contains(sa, "WLANConfiguration:1#GetInfo"):
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewEnable":                   "1",
+				"NewSSID":                     "HomeNet",
+				"NewChannel":                  "36",
+				"NewX_AVM-DE_FrequencyBand":   "5GHz",
+				"NewMaxBitRate":               "2400",
+				"NewMACAddressControlEnabled": "1",
+			}))
+		case strings.Contains(sa, "WLANConfiguration:1#X_AVM-DE_GetWLANExtInfo"):
+			_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetWLANExtInfo", map[string]string{
+				"NewX_AVM-DE_EncryptionMode": "WPA3",
+				"NewX_AVM-DE_FrequencyBand":  "5GHz",
+				"NewX_AVM-DE_UserIsolation":  "0",
+				"NewX_AVM-DE_APType":         "normal",
+			}))
+		case strings.Contains(sa, "WLANConfiguration:1#X_AVM-DE_GetWPSInfo"):
+			_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetWPSInfo", map[string]string{
+				"NewX_AVM-DE_WPSMode":   "pbc",
+				"NewX_AVM-DE_WPSStatus": "inactive",
+			}))
+		case strings.Contains(sa, "WLANConfiguration:1#X_AVM-DE_GetIPTVOptimized"):
+			_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetIPTVOptimized", map[string]string{
+				"NewX_AVM-DE_IPTVoptimize": "1",
+			}))
+		case strings.Contains(sa, "WLANConfiguration:1#X_AVM-DE_GetWLANDeviceListPath"):
+			_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetWLANDeviceListPath", map[string]string{
+				"NewX_AVM-DE_WLANDeviceListPath": "/wlan_list.lua",
+			}))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, soapFaultXML(401, "Invalid Action"))
+		}
+	}))
+	defer srv.Close()
+
+	h, p := hostAndPort(t, srv.URL)
+	cli := NewClient(NewTR064Client(h, p, "u", "p", "", true, 5*time.Second), NewIGDClient(h, p, 5*time.Second))
+	radios, err := cli.GetWLANRadios(context.Background())
+	if err != nil || len(radios) != 1 {
+		t.Fatalf("GetWLANRadios: radios=%+v err=%v", radios, err)
+	}
+	r := radios[0]
+	if r.Band != "5GHz" || r.Security != "WPA3" || r.MaxBitRate != "2400" || !r.MACFilterEnabled || r.UserIsolation {
+		t.Fatalf("unexpected radio fields: %+v", r)
+	}
+	if r.WPSMode != "pbc" || r.WPSStatus != "inactive" || !r.IPTVOptimized {
+		t.Fatalf("unexpected WPS/IPTV fields: %+v", r)
+	}
+	if r.WidthMHz == nil || *r.WidthMHz != 160 {
+		t.Fatalf("WidthMHz = %v, want 160", r.WidthMHz)
+	}
+	if len(r.Stations) != 1 || r.Stations[0].SpeedRX != 866 || r.Stations[0].ChannelWidth != 160 {
+		t.Fatalf("unexpected stations: %+v", r.Stations)
+	}
+}
+
+func TestGetDeviceSnapshotUserifStorageServicesAndHomeplug(t *testing.T) {
+	var sawUserif, sawLegacyUserinterface atomic.Bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sa := r.Header.Get("SOAPAction")
+		switch r.URL.Path {
+		case "/upnp/control/deviceinfo":
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewModelName":        "FRITZ!Box Test",
+				"NewManufacturerName": "AVM",
+				"NewSerialNumber":     "SERIAL-MUST-NOT-LEAK",
+				"NewProvisioningCode": "PROV-MUST-NOT-LEAK",
+				"NewHardwareVersion":  "259",
+				"NewSoftwareVersion":  "259.08.55",
+				"NewUpTime":           "4200",
+			}))
+		case "/upnp/control/userif":
+			sawUserif.Store(true)
+			if strings.Contains(sa, "X_AVM-DE_GetInfo") {
+				_, _ = io.WriteString(w, soapOK("X_AVM-DE_GetInfo", map[string]string{
+					"NewX_AVM-DE_AutoUpdateMode": "check",
+					"NewX_AVM-DE_LastFwVersion":  "8.02",
+				}))
+				return
+			}
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewUpgradeAvailable":     "1",
+				"NewX_AVM-DE_Version":     "8.60",
+				"NewX_AVM-DE_UpdateState": "UpdateAvailable",
+				"NewX_AVM-DE_BuildType":   "release",
+			}))
+		case "/upnp/control/userinterface":
+			sawLegacyUserinterface.Store(true)
+			w.WriteHeader(http.StatusNotFound)
+		case "/upnp/control/time":
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewCurrentLocalTime":    "2026-12-27T12:00:00+01:00",
+				"NewLocalTimeZoneName":   "Europe/Berlin",
+				"NewNTPServer1":          "pool.ntp.org",
+				"NewNTPServer2":          "time.example.test",
+				"NewDaylightSavingsUsed": "1",
+			}))
+		case "/upnp/control/x_storage":
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewFTPEnable":     "1",
+				"NewFTPStatus":     "Enabled",
+				"NewSMBEnable":     "1",
+				"NewFTPWANEnable":  "0",
+				"NewFTPWANSSLOnly": "1",
+				"NewFTPWANPort":    "49152",
+			}))
+		case "/upnp/control/x_upnp":
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewEnable":          "1",
+				"NewUPnPMediaServer": "0",
+			}))
+		case "/upnp/control/x_webdav":
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewEnable":         "1",
+				"NewMountpointName": "CloudDrive",
+				"NewHostURL":        "https://secret.example.test/dav",
+				"NewUsername":       "secret-user",
+			}))
+		case "/upnp/control/x_auth":
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewEnabled": "1",
+			}))
+		case "/upnp/control/x_remote":
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewEnabled":            "1",
+				"NewLetsEncryptEnabled": "1",
+				"NewLetsEncryptState":   "installed",
+				"NewUsername":           "secret-remote-user",
+			}))
+		case "/upnp/control/mgmsrv":
+			_, _ = io.WriteString(w, soapOK("GetInfo", map[string]string{
+				"NewUpgradesManaged":      "0",
+				"NewPeriodicInformEnable": "1",
+				"NewURL":                  "https://acs.example.test",
+				"NewUsername":             "secret-acs-user",
+			}))
+		case "/upnp/control/x_homeplug":
+			if strings.Contains(sa, "GetNumberOfDeviceEntries") {
+				_, _ = io.WriteString(w, soapOK("GetNumberOfDeviceEntries", map[string]string{
+					"NewNumberOfEntries": "1",
+				}))
+				return
+			}
+			_, _ = io.WriteString(w, soapOK("GetGenericDeviceEntry", map[string]string{
+				"NewMACAddress":      "02-00-00-00-00-77",
+				"NewActive":          "1",
+				"NewDeviceName":      "Powerline-1260",
+				"NewModel":           "FRITZ!Powerline 1260",
+				"NewUpdateAvailable": "1",
+			}))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	h, p := hostAndPort(t, srv.URL)
+	cli := NewClient(NewTR064Client(h, p, "u", "p", "", true, 5*time.Second), NewIGDClient(h, p, 5*time.Second))
+	snap, _, err := cli.GetDeviceSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("GetDeviceSnapshot: %v", err)
+	}
+	if !sawUserif.Load() || sawLegacyUserinterface.Load() {
+		t.Fatalf("expected /upnp/control/userif primary only (userif=%v legacy=%v)", sawUserif.Load(), sawLegacyUserinterface.Load())
+	}
+	if snap.Manufacturer != "AVM" || snap.AvailableVersion != "8.60" || snap.UpdateState != "UpdateAvailable" || snap.AutoUpdateMode != "check" || snap.BuildType != "release" || snap.LastFWVersion != "8.02" {
+		t.Fatalf("unexpected device/update fields: %+v", snap)
+	}
+	if snap.NTPServer2 != "time.example.test" || !snap.DaylightSavingsUsed {
+		t.Fatalf("unexpected time fields: %+v", snap)
+	}
+	if snap.FTPStatus != "Enabled" || snap.FTPWANEnabled || !snap.FTPWANSSLOnly || snap.FTPWANPort != 49152 {
+		t.Fatalf("unexpected storage fields: %+v", snap)
+	}
+	if snap.Services.UPnPEnabled == nil || !*snap.Services.UPnPEnabled || snap.Services.UPnPMediaServer == nil || *snap.Services.UPnPMediaServer {
+		t.Fatalf("unexpected UPnP service fields: %+v", snap.Services)
+	}
+	if snap.Services.WebDAVEnabled == nil || !*snap.Services.WebDAVEnabled || snap.Services.WebDAVMountpoint != "CloudDrive" {
+		t.Fatalf("unexpected WebDAV service fields: %+v", snap.Services)
+	}
+	if snap.Services.TwoFactorEnabled == nil || !*snap.Services.TwoFactorEnabled {
+		t.Fatalf("unexpected Auth service fields: %+v", snap.Services)
+	}
+	if snap.Services.TR069UpgradesManaged == nil || *snap.Services.TR069UpgradesManaged || snap.Services.TR069PeriodicInform == nil || !*snap.Services.TR069PeriodicInform {
+		t.Fatalf("unexpected TR-069 service fields: %+v", snap.Services)
+	}
+	if len(snap.HomeplugDevices) != 1 || snap.HomeplugDevices[0].MAC != "02:00:00:00:00:77" || !snap.HomeplugDevices[0].UpdateAvailable {
+		t.Fatalf("unexpected homeplug devices: %+v", snap.HomeplugDevices)
+	}
+}
+
+func TestParseTelephonyAndHomeautoExtended(t *testing.T) {
+	clients, err := ParseVoIPClientsXML(`<List>
+		<Item>
+			<X_AVM-DE_PhoneName>Desk Phone</X_AVM-DE_PhoneName>
+			<X_AVM-DE_InternalNumber>**620</X_AVM-DE_InternalNumber>
+			<X_AVM-DE_ExternalRegistration>0</X_AVM-DE_ExternalRegistration>
+			<X_AVM-DE_ClientUsername>secret-user</X_AVM-DE_ClientUsername>
+			<X_AVM-DE_ClientPassword>secret-pass</X_AVM-DE_ClientPassword>
+		</Item>
+		<Item PhoneName="Softphone" InternalNumber="**621" ExternalRegistration="1"/>
+	</List>`)
+	if err != nil || len(clients) != 2 {
+		t.Fatalf("ParseVoIPClientsXML: clients=%+v err=%v", clients, err)
+	}
+	if clients[0].PhoneName != "Desk Phone" || clients[0].InternalNumber != "**620" || clients[0].ExternalRegistration != "0" {
+		t.Fatalf("unexpected client[0]: %+v", clients[0])
+	}
+	if clients[1].PhoneName != "Softphone" || clients[1].InternalNumber != "**621" || clients[1].ExternalRegistration != "1" {
+		t.Fatalf("unexpected client[1]: %+v", clients[1])
+	}
+
+	defs, err := ParseDeflectionsXML(`<List>
+		<Item>
+			<DeflectionId>1</DeflectionId>
+			<Enable>1</Enable>
+			<Type>fromNumber</Type>
+			<Number>03000001</Number>
+			<DeflectionToNumber>03000002</DeflectionToNumber>
+			<Mode>eImmediately</Mode>
+		</Item>
+	</List>`)
+	if err != nil || len(defs) != 1 || defs[0].ID != 1 || !defs[0].Enabled || defs[0].DeflectionToNumber != "03000002" {
+		t.Fatalf("ParseDeflectionsXML: defs=%+v err=%v", defs, err)
+	}
+
+	ha := ParseHomeautoDevice(map[string]string{
+		"NewAIN":                   "00000 0000123",
+		"NewDeviceName":            "Thermostat",
+		"NewFirmwareVersion":       "05.12",
+		"NewManufacturer":          "AVM",
+		"NewPresent":               "CONNECTED",
+		"NewSwitchIsEnabled":       "ENABLED",
+		"NewSwitchState":           "ON",
+		"NewSwitchMode":            "AUTO",
+		"NewSwitchLock":            "1",
+		"NewHkrIsEnabled":          "ENABLED",
+		"NewHkrSetTemperature":     "42",
+		"NewHkrComfortTemperature": "44",
+		"NewHkrReduceTemperature":  "32",
+	})
+	if ha.FirmwareVersion != "05.12" || ha.Manufacturer != "AVM" || ha.SwitchMode != "AUTO" || !ha.SwitchLock {
+		t.Fatalf("unexpected homeauto switch/meta fields: %+v", ha)
+	}
+	if ha.ComfortTempC == nil || *ha.ComfortTempC != 22.0 || ha.EcoTempC == nil || *ha.EcoTempC != 16.0 {
+		t.Fatalf("unexpected homeauto HKR temps: comfort=%v eco=%v", ha.ComfortTempC, ha.EcoTempC)
+	}
 }

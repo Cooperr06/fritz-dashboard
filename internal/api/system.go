@@ -45,20 +45,46 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"range": rng,
 		"device": map[string]any{
-			"model":            dev.Model,
-			"hardware_rev":     dev.HardwareRev,
-			"fritz_os":         dev.FritzOS,
-			"update_available": dev.UpdateAvailable,
-			"uptime_seconds":   dev.UptimeSeconds,
+			"model":             dev.Model,
+			"manufacturer":      dev.Manufacturer,
+			"hardware_rev":      dev.HardwareRev,
+			"fritz_os":          dev.FritzOS,
+			"update_available":  dev.UpdateAvailable,
+			"available_version": dev.AvailableVersion,
+			"update_state":      dev.UpdateState,
+			"auto_update_mode":  dev.AutoUpdateMode,
+			"build_type":        dev.BuildType,
+			"last_fw_version":   dev.LastFWVersion,
+			"uptime_seconds":    dev.UptimeSeconds,
 		},
 		"time": map[string]any{
-			"local_time": dev.LocalTime,
-			"timezone":   dev.Timezone,
-			"ntp_server": dev.NTPServer,
+			"local_time":            dev.LocalTime,
+			"timezone":              dev.Timezone,
+			"ntp_server":            dev.NTPServer,
+			"ntp_server_2":          dev.NTPServer2,
+			"daylight_savings_used": dev.DaylightSavingsUsed,
 		},
 		"storage": map[string]any{
-			"nas_enabled": dev.NASEnabled,
-			"devices":     []map[string]any{},
+			"nas_enabled":      dev.NASEnabled,
+			"ftp_enabled":      dev.FTPEnabled,
+			"ftp_status":       dev.FTPStatus,
+			"smb_enabled":      dev.SMBEnabled,
+			"ftp_wan_enabled":  dev.FTPWANEnabled,
+			"ftp_wan_ssl_only": dev.FTPWANSSLOnly,
+			"ftp_wan_port":     dev.FTPWANPort,
+			"devices":          []map[string]any{},
+		},
+		"services": map[string]any{
+			"upnp_enabled":           dev.Services.UPnPEnabled,
+			"upnp_media_server":      dev.Services.UPnPMediaServer,
+			"webdav_enabled":         dev.Services.WebDAVEnabled,
+			"webdav_mountpoint":      dev.Services.WebDAVMountpoint,
+			"two_factor_enabled":     dev.Services.TwoFactorEnabled,
+			"remote_access_enabled":  dev.Services.RemoteAccessEnabled,
+			"lets_encrypt_enabled":   dev.Services.LetsEncryptEnabled,
+			"lets_encrypt_state":     dev.Services.LetsEncryptState,
+			"tr069_upgrades_managed": dev.Services.TR069UpgradesManaged,
+			"tr069_periodic_inform":  dev.Services.TR069PeriodicInform,
 		},
 		"collectors": collectors,
 		"resources": map[string]any{
@@ -159,6 +185,14 @@ func (s *Server) handleTelephony(w http.ResponseWriter, r *http.Request) {
 	if handsets == nil {
 		handsets = []fritz.DECTHandset{}
 	}
+	clients := tel.Clients
+	if clients == nil {
+		clients = []fritz.VoIPClient{}
+	}
+	deflections := tel.Deflections
+	if deflections == nil {
+		deflections = []fritz.CallDeflection{}
+	}
 	tams := make([]map[string]any, 0, len(tel.TAM))
 	for _, t := range tel.TAM {
 		tams = append(tams, map[string]any{
@@ -197,6 +231,8 @@ func (s *Server) handleTelephony(w http.ResponseWriter, r *http.Request) {
 		"available":     tel.Available,
 		"numbers":       numbers,
 		"dect_handsets": handsets,
+		"clients":       clients,
+		"deflections":   deflections,
 		"tam":           tams,
 		"calls":         calls,
 	})
@@ -215,17 +251,23 @@ func (s *Server) handleSmartHome(w http.ResponseWriter, r *http.Request) {
 	devices := make([]map[string]any, 0, len(sh.Devices))
 	for _, d := range sh.Devices {
 		devices = append(devices, map[string]any{
-			"ain":           d.AIN,
-			"name":          d.Name,
-			"type":          d.Type,
-			"product_name":  d.ProductName,
-			"present":       d.Present,
-			"switch_state":  d.SwitchState,
-			"power_w":       d.PowerW,
-			"energy_kwh":    d.EnergyKWh,
-			"temp_c":        d.TempC,
-			"target_temp_c": d.TargetTempC,
-			"hkr_state":     d.HKRState,
+			"ain":              d.AIN,
+			"name":             d.Name,
+			"type":             d.Type,
+			"product_name":     d.ProductName,
+			"firmware_version": d.FirmwareVersion,
+			"manufacturer":     d.Manufacturer,
+			"present":          d.Present,
+			"switch_state":     d.SwitchState,
+			"switch_mode":      d.SwitchMode,
+			"switch_lock":      d.SwitchLock,
+			"power_w":          d.PowerW,
+			"energy_kwh":       d.EnergyKWh,
+			"temp_c":           d.TempC,
+			"target_temp_c":    d.TargetTempC,
+			"comfort_temp_c":   d.ComfortTempC,
+			"eco_temp_c":       d.EcoTempC,
+			"hkr_state":        d.HKRState,
 		})
 	}
 

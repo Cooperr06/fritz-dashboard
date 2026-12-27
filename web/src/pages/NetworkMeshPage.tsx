@@ -56,6 +56,7 @@ interface NetworkMeshPageProps {
 type HostFilter = 'all' | 'active' | 'lan' | 'wifi' | 'guest' | 'vpn';
 type LanPort = NetworkResponse['lan']['ports'][number];
 type TransitionRow = NetworkResponse['transitions'][number];
+type PowerlineRow = NonNullable<NetworkResponse['powerline']>[number];
 
 function average(values: number[]): number {
   if (values.length === 0) return 0;
@@ -194,6 +195,53 @@ export function NetworkMeshPage({
       series,
     };
   }, [bucketedPresence, range, theme]);
+
+  const powerlineColumns = useMemo<DataTableColumn<PowerlineRow>[]>(
+    () => [
+      {
+        key: 'name',
+        label: 'Name',
+        sortValue: (p) => p.name || p.mac,
+        searchValue: (p) => `${p.name} ${p.model} ${p.mac}`,
+        render: (p) => (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium text-slate-900 dark:text-slate-100">
+              {p.name || 'Powerline Adapter'}
+            </span>
+            {p.update_available ? <StatusPill tone="amber">Update</StatusPill> : null}
+          </div>
+        ),
+      },
+      {
+        key: 'model',
+        label: 'Model',
+        sortValue: (p) => p.model || null,
+        searchValue: (p) => p.model || '',
+        cellClassName: 'text-slate-600 dark:text-slate-400',
+        render: (p) => p.model || '—',
+      },
+      {
+        key: 'mac',
+        label: 'MAC',
+        sortValue: (p) => p.mac || null,
+        searchValue: (p) => p.mac || '',
+        cellClassName: 'font-mono tabular-nums whitespace-nowrap text-slate-500 dark:text-slate-400',
+        render: (p) => p.mac || '—',
+      },
+      {
+        key: 'active',
+        label: 'Status',
+        sortValue: (p) => (p.active ? 1 : 0),
+        searchValue: (p) => (p.active ? 'Active' : 'Offline'),
+        render: (p) => (
+          <StatusPill tone={p.active ? 'emerald' : 'slate'} dot>
+            {p.active ? 'Active' : 'Offline'}
+          </StatusPill>
+        ),
+      },
+    ],
+    [],
+  );
 
   const lanPortColumns = useMemo<DataTableColumn<LanPort>[]>(
     () => [
@@ -548,27 +596,15 @@ export function NetworkMeshPage({
                 </div>
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/40">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">RX Errors</div>
-                <div
-                  className={`mt-1 font-mono font-semibold tabular-nums ${
-                    (data.lan.errors_rx ?? 0) > 0
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : 'text-slate-900 dark:text-slate-100'
-                  }`}
-                >
-                  {formatNumber(data.lan.errors_rx)}
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">RX Packets</div>
+                <div className="mt-1 font-mono font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                  {formatNumber(data.lan.packets_rx)}
                 </div>
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/40">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">TX Errors</div>
-                <div
-                  className={`mt-1 font-mono font-semibold tabular-nums ${
-                    (data.lan.errors_tx ?? 0) > 0
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : 'text-slate-900 dark:text-slate-100'
-                  }`}
-                >
-                  {formatNumber(data.lan.errors_tx)}
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">TX Packets</div>
+                <div className="mt-1 font-mono font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                  {formatNumber(data.lan.packets_tx)}
                 </div>
               </div>
             </div>
@@ -601,9 +637,12 @@ export function NetworkMeshPage({
             subtitle="Local address pool configuration (read-only)"
             icon={<Server className="h-4 w-4" />}
             action={
-              <StatusPill tone={data.dhcp.enabled ? 'emerald' : 'slate'} dot>
-                {data.dhcp.enabled ? 'Enabled' : 'Disabled'}
-              </StatusPill>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {data.dhcp.dhcp_relay === true ? <StatusPill tone="amber">DHCP Relay</StatusPill> : null}
+                <StatusPill tone={data.dhcp.enabled ? 'emerald' : 'slate'} dot>
+                  {data.dhcp.enabled ? 'Enabled' : 'Disabled'}
+                </StatusPill>
+              </div>
             }
           />
           <dl className="grid grid-cols-1 gap-4 p-5 text-sm sm:grid-cols-2">
@@ -631,9 +670,29 @@ export function NetworkMeshPage({
                 {data.dhcp.domain || '—'}
               </dd>
             </div>
+            <div className="sm:col-span-2">
+              <dt className="text-xs text-slate-500 dark:text-slate-400">LAN DNS Servers</dt>
+              <dd className="mt-1 font-mono text-xs font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                {data.dhcp.dns_servers || '—'}
+              </dd>
+            </div>
           </dl>
         </Card>
       </div>
+
+      {/* Optional Powerline Adapters */}
+      {(data.powerline?.length ?? 0) > 0 ? (
+        <DataTable
+          title="Powerline Adapters"
+          subtitle={`${data.powerline!.length} adapter${data.powerline!.length === 1 ? '' : 's'} reported`}
+          searchPlaceholder="Search powerline adapters…"
+          rows={data.powerline!}
+          columns={powerlineColumns}
+          rowKey={(p, idx) => p.mac || `${p.name}-${idx}`}
+          defaultSort={{ key: 'name', dir: 'asc' }}
+          compact
+        />
+      ) : null}
 
       {/* Hosts Inventory Table */}
       <DataTable

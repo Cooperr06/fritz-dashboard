@@ -277,9 +277,14 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                               {hs.model || 'DECT Handset'}
                             </div>
                           </div>
-                          <StatusPill tone={ok ? 'emerald' : 'slate'} dot>
-                            {hs.status || 'Unknown'}
-                          </StatusPill>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {hs.update_available === true ? (
+                              <StatusPill tone="amber">Update</StatusPill>
+                            ) : null}
+                            <StatusPill tone={ok ? 'emerald' : 'slate'} dot>
+                              {hs.status || 'Unknown'}
+                            </StatusPill>
+                          </div>
                         </li>
                       );
                     })}
@@ -316,6 +321,65 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                 )}
               </Card>
             </div>
+
+            {/* Optional VoIP / IP Clients & Call Deflections */}
+            {(telephony.clients?.length ?? 0) > 0 || (telephony.deflections?.length ?? 0) > 0 ? (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {(telephony.clients?.length ?? 0) > 0 ? (
+                  <Card>
+                    <CardHeader title="VoIP / IP Clients" icon={<Phone className="h-4 w-4" />} />
+                    <ul className="divide-y divide-slate-200 text-xs dark:divide-slate-800">
+                      {telephony.clients!.map((client, idx) => (
+                        <li
+                          key={`${client.internal_number}-${client.phone_name}-${idx}`}
+                          className="flex items-center justify-between gap-2 px-5 py-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900 dark:text-slate-100">
+                              {client.phone_name || 'IP Phone'}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                              {client.internal_number || '—'}
+                            </div>
+                          </div>
+                          {client.external_registration !== undefined ? (
+                            <StatusPill tone={client.external_registration ? 'amber' : 'slate'}>
+                              {client.external_registration ? 'External Reg' : 'Internal only'}
+                            </StatusPill>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </Card>
+                ) : null}
+
+                {(telephony.deflections?.length ?? 0) > 0 ? (
+                  <Card>
+                    <CardHeader title="Call Deflections" />
+                    <ul className="divide-y divide-slate-200 text-xs dark:divide-slate-800">
+                      {telephony.deflections!.map((def) => (
+                        <li
+                          key={def.id}
+                          className="flex items-center justify-between gap-2 px-5 py-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                              {def.number || 'All'} → {def.deflection_to_number || '—'}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {[def.type, def.mode].filter(Boolean).join(' · ') || 'Deflection'}
+                            </div>
+                          </div>
+                          <StatusPill tone={def.enabled ? 'emerald' : 'slate'} dot>
+                            {def.enabled ? 'On' : 'Off'}
+                          </StatusPill>
+                        </li>
+                      ))}
+                    </ul>
+                  </Card>
+                ) : null}
+              </div>
+            ) : null}
 
             {/* Call List Table */}
             <DataTable
@@ -399,7 +463,9 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                 dev.power_w !== null ||
                 dev.energy_kwh !== null ||
                 dev.temp_c !== null ||
-                dev.target_temp_c !== null;
+                dev.target_temp_c !== null ||
+                (dev.comfort_temp_c !== undefined && dev.comfort_temp_c !== null) ||
+                (dev.eco_temp_c !== undefined && dev.eco_temp_c !== null);
 
               return (
                 <Card key={dev.ain} className="p-5">
@@ -418,6 +484,14 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                             <span className="truncate">{productName}</span>
                           </>
                         ) : null}
+                        {dev.firmware_version?.trim() ? (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono tabular-nums">
+                              FW {dev.firmware_version.trim()}
+                            </span>
+                          </>
+                        ) : null}
                       </div>
                     </div>
                     <StatusPill tone={dev.present ? 'emerald' : 'slate'} dot>
@@ -425,7 +499,7 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                     </StatusPill>
                   </div>
 
-                  {dev.switch_state || hkrState ? (
+                  {dev.switch_state || hkrState || dev.switch_mode?.trim() || dev.switch_lock ? (
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       {dev.switch_state ? (
                         <StatusPill tone={isOn ? 'cyan' : 'slate'}>
@@ -433,6 +507,10 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                           State: {dev.switch_state}
                         </StatusPill>
                       ) : null}
+                      {dev.switch_mode?.trim() ? (
+                        <StatusPill tone="slate">Mode: {dev.switch_mode.trim()}</StatusPill>
+                      ) : null}
+                      {dev.switch_lock ? <StatusPill tone="amber">Locked</StatusPill> : null}
                       {hkrState ? (
                         <StatusPill tone={hkrUpper === 'ON' ? 'amber' : 'slate'}>
                           <Thermometer className="h-3 w-3" />
@@ -484,6 +562,28 @@ export function TelephonySmartHomePage({ revisions }: TelephonySmartHomePageProp
                           </div>
                           <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
                             {dev.target_temp_c.toFixed(1)} °C
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {dev.comfort_temp_c !== undefined && dev.comfort_temp_c !== null ? (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-800/40">
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Comfort
+                          </div>
+                          <div className="mt-0.5 font-mono text-sm font-semibold text-amber-600 tabular-nums dark:text-amber-400">
+                            {dev.comfort_temp_c.toFixed(1)} °C
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {dev.eco_temp_c !== undefined && dev.eco_temp_c !== null ? (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-800/40">
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Eco
+                          </div>
+                          <div className="mt-0.5 font-mono text-sm font-semibold text-cyan-600 tabular-nums dark:text-cyan-400">
+                            {dev.eco_temp_c.toFixed(1)} °C
                           </div>
                         </div>
                       ) : null}

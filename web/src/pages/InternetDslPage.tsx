@@ -663,6 +663,67 @@ export function InternetDslPage({
             </Card>
           </div>
 
+          {(() => {
+            const cur = dsl.current;
+            const hasPower =
+              (cur.power_down_dbm !== undefined && cur.power_down_dbm > 0) ||
+              (cur.power_up_dbm !== undefined && cur.power_up_dbm > 0);
+            const vendorLabel = [
+              cur.atur_vendor?.trim(),
+              cur.atur_country?.trim() ? `(${cur.atur_country.trim()})` : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            const hasDistance =
+              cur.cable_nok_distance !== undefined &&
+              cur.cable_nok_distance !== null &&
+              cur.cable_nok_distance >= 0;
+            const diagLabel = [
+              cur.diagnose_state?.trim(),
+              hasDistance ? `${formatNumber(cur.cable_nok_distance)} m` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+
+            const profileItems = [
+              cur.modulation?.trim()
+                ? { label: 'Modulation', value: cur.modulation.trim() }
+                : null,
+              cur.profile?.trim() ? { label: 'Profile', value: cur.profile.trim() } : null,
+              cur.data_path?.trim() ? { label: 'Data Path', value: cur.data_path.trim() } : null,
+              hasPower
+                ? {
+                    label: 'TX Power (D / U)',
+                    value: `${cur.power_down_dbm ?? 0} / ${cur.power_up_dbm ?? 0} dBm`,
+                  }
+                : null,
+              vendorLabel ? { label: 'DSLAM Vendor', value: vendorLabel } : null,
+              diagLabel ? { label: 'Diagnostics', value: diagLabel } : null,
+            ].filter((item): item is { label: string; value: string } => item !== null);
+
+            if (profileItems.length === 0) return null;
+
+            return (
+              <Card className="px-5 py-3.5">
+                <div className="mb-2 text-[11px] font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                  Line Profile &amp; Diagnostics
+                </div>
+                <dl className="grid grid-cols-2 gap-x-5 gap-y-2.5 text-xs sm:grid-cols-3 lg:grid-cols-6">
+                  {profileItems.map((item) => (
+                    <div key={item.label} className="min-w-0">
+                      <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {item.label}
+                      </dt>
+                      <dd className="mt-0.5 truncate font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100" title={item.value}>
+                        {item.value}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </Card>
+            );
+          })()}
+
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <Card>
               <CardHeader
@@ -760,101 +821,230 @@ export function InternetDslPage({
       ) : null}
 
       {/* Addressing & Security Grid */}
-      {internet ? (
-        <Card>
-          <CardHeader
-            title="Addressing & Security"
-            subtitle="External IP assignment, DNS resolvers, firewall, and dynamic DNS"
-            icon={<Globe className="h-4 w-4" />}
-          />
-          <dl className="grid grid-cols-1 gap-5 p-5 text-sm sm:grid-cols-2 lg:grid-cols-3">
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">IPv4 Address</dt>
-              <dd className="mt-1 font-mono text-slate-900 tabular-nums dark:text-slate-100">
-                {internet.addressing.ipv4 || '—'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">IPv4 Gateway</dt>
-              <dd className="mt-1 font-mono text-slate-900 tabular-nums dark:text-slate-100">
-                {internet.addressing.gateway || '—'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">IPv4 DNS Servers</dt>
-              <dd className="mt-1 font-mono text-xs text-slate-900 tabular-nums dark:text-slate-100">
-                {internet.addressing.dns_ipv4.length > 0
-                  ? internet.addressing.dns_ipv4.join(', ')
-                  : '—'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">IPv6 Address</dt>
-              <dd className="mt-1 font-mono text-xs break-all text-slate-900 tabular-nums dark:text-slate-100">
-                {internet.addressing.ipv6 || '—'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">Delegated IPv6 Prefix</dt>
-              <dd className="mt-1 font-mono text-xs break-all text-slate-900 tabular-nums dark:text-slate-100">
-                {internet.addressing.ipv6_prefix || '—'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">IPv6 DNS Servers</dt>
-              <dd className="mt-1 font-mono text-xs break-all text-slate-900 tabular-nums dark:text-slate-100">
-                {internet.addressing.dns_ipv6.length > 0
-                  ? internet.addressing.dns_ipv6.join(', ')
-                  : '—'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">IPv6 Firewall</dt>
-              <dd className="mt-1.5">
-                {internet.addressing.ipv6_firewall_enabled === null ? (
-                  <StatusPill tone="slate">Unknown</StatusPill>
-                ) : internet.addressing.ipv6_firewall_enabled ? (
-                  <StatusPill tone="emerald">
-                    <ShieldCheck className="h-3.5 w-3.5" /> Enabled
-                  </StatusPill>
-                ) : (
-                  <StatusPill tone="amber">
-                    <Shield className="h-3.5 w-3.5" /> Disabled
-                  </StatusPill>
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">Dynamic DNS (DDNS)</dt>
-              <dd className="mt-1.5 space-y-1">
-                <StatusPill tone={internet.addressing.ddns.enabled ? 'cyan' : 'slate'}>
-                  {internet.addressing.ddns.enabled
-                    ? internet.addressing.ddns.status || 'Enabled'
-                    : 'Disabled'}
-                </StatusPill>
-                {internet.addressing.ddns.enabled &&
-                (internet.addressing.ddns.provider || internet.addressing.ddns.domain) ? (
-                  <div className="font-mono text-xs text-slate-600 dark:text-slate-400">
-                    {[internet.addressing.ddns.provider, internet.addressing.ddns.domain]
-                      .filter(Boolean)
-                      .join(' · ')}
+      {internet ? (() => {
+        const addr = internet.addressing;
+        const isDslite = addr.dslite_active === true;
+        const ddns = addr.ddns;
+        const ddnsPrimary = ddns.status || 'Enabled';
+        const ddnsV4 = ddns.status_ipv4?.trim() ?? '';
+        const ddnsV6 = ddns.status_ipv6?.trim() ?? '';
+        const showDdnsSplit =
+          ddns.enabled &&
+          ((ddnsV4.length > 0 && ddnsV4 !== ddnsPrimary) ||
+            (ddnsV6.length > 0 && ddnsV6 !== ddnsPrimary) ||
+            (ddnsV4.length > 0 && ddnsV6.length > 0));
+        const fallbackMode = addr.fallback_protection?.mode?.trim() ?? '';
+        const showFallback =
+          fallbackMode.length > 0 &&
+          fallbackMode.toLowerCase() !== 'disabled' &&
+          fallbackMode.toLowerCase() !== 'none';
+        const remote = addr.remote_access;
+
+        return (
+          <Card>
+            <CardHeader
+              title="Addressing & Security"
+              subtitle="External IP assignment, DNS resolvers, firewall, and dynamic DNS"
+              icon={<Globe className="h-4 w-4" />}
+              action={
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {addr.access_type?.trim() ? (
+                    <StatusPill tone="cyan">{addr.access_type.trim()}</StatusPill>
+                  ) : null}
+                  {isDslite ? <StatusPill tone="amber">DS-Lite</StatusPill> : null}
+                  {addr.nat_enabled !== undefined && addr.nat_enabled !== null ? (
+                    <StatusPill tone={addr.nat_enabled ? 'emerald' : 'slate'}>
+                      NAT {addr.nat_enabled ? 'On' : 'Off'}
+                    </StatusPill>
+                  ) : null}
+                </div>
+              }
+            />
+            <dl className="grid grid-cols-1 gap-5 p-5 text-sm sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">IPv4 Address</dt>
+                <dd className="mt-1 font-mono text-slate-900 tabular-nums dark:text-slate-100">
+                  {addr.ipv4 || '—'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">IPv4 Gateway</dt>
+                <dd className="mt-1 font-mono text-slate-900 tabular-nums dark:text-slate-100">
+                  {addr.gateway ? (
+                    addr.gateway
+                  ) : isDslite ? (
+                    <span className="font-sans text-xs text-slate-400 italic dark:text-slate-500">
+                      Not assigned (DS-Lite)
+                    </span>
+                  ) : (
+                    '—'
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">IPv4 DNS Servers</dt>
+                <dd className="mt-1 font-mono text-xs text-slate-900 tabular-nums dark:text-slate-100">
+                  {addr.dns_ipv4.length > 0 ? (
+                    addr.dns_ipv4.join(', ')
+                  ) : isDslite ? (
+                    <span className="font-sans text-xs text-slate-400 italic dark:text-slate-500">
+                      Not assigned (DS-Lite)
+                    </span>
+                  ) : (
+                    '—'
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">IPv6 Address</dt>
+                <dd className="mt-1 space-y-1">
+                  <div className="font-mono text-xs break-all text-slate-900 tabular-nums dark:text-slate-100">
+                    {addr.ipv6 || '—'}
                   </div>
-                ) : null}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">MyFRITZ!</dt>
-              <dd className="mt-1.5">
-                <StatusPill tone={internet.addressing.myfritz.enabled ? 'emerald' : 'slate'}>
-                  {internet.addressing.myfritz.enabled
-                    ? internet.addressing.myfritz.state || 'Enabled'
-                    : 'Disabled'}
-                </StatusPill>
-              </dd>
-            </div>
-          </dl>
-        </Card>
-      ) : null}
+                  {addr.ipv6_status?.trim() ||
+                  (addr.ipv6_uptime_seconds !== undefined && addr.ipv6_uptime_seconds > 0) ? (
+                    <div className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                      {[
+                        addr.ipv6_status?.trim(),
+                        addr.ipv6_uptime_seconds && addr.ipv6_uptime_seconds > 0
+                          ? `up ${formatDuration(addr.ipv6_uptime_seconds)}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  ) : null}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">
+                  Delegated IPv6 Prefix
+                </dt>
+                <dd className="mt-1 font-mono text-xs break-all text-slate-900 tabular-nums dark:text-slate-100">
+                  {addr.ipv6_prefix || '—'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">IPv6 DNS Servers</dt>
+                <dd className="mt-1 font-mono text-xs break-all text-slate-900 tabular-nums dark:text-slate-100">
+                  {addr.dns_ipv6.length > 0 ? addr.dns_ipv6.join(', ') : '—'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">IPv6 Firewall</dt>
+                <dd className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {addr.ipv6_firewall_enabled === null ? (
+                    <StatusPill tone="slate">Unknown</StatusPill>
+                  ) : addr.ipv6_firewall_enabled ? (
+                    <StatusPill tone="emerald">
+                      <ShieldCheck className="h-3.5 w-3.5" /> Enabled
+                    </StatusPill>
+                  ) : (
+                    <StatusPill tone="amber">
+                      <Shield className="h-3.5 w-3.5" /> Disabled
+                    </StatusPill>
+                  )}
+                  {addr.ipv6_inbound_pinhole_allowed !== undefined &&
+                  addr.ipv6_inbound_pinhole_allowed !== null ? (
+                    <StatusPill tone={addr.ipv6_inbound_pinhole_allowed ? 'amber' : 'emerald'}>
+                      Inbound Pinhole: {addr.ipv6_inbound_pinhole_allowed ? 'Allowed' : 'Blocked'}
+                    </StatusPill>
+                  ) : null}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">Dynamic DNS (DDNS)</dt>
+                <dd className="mt-1.5 space-y-1">
+                  <StatusPill tone={ddns.enabled ? 'cyan' : 'slate'}>
+                    {ddns.enabled ? ddnsPrimary : 'Disabled'}
+                  </StatusPill>
+                  {showDdnsSplit ? (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {[
+                        ddnsV4 ? `IPv4: ${ddnsV4}` : '',
+                        ddnsV6 ? `IPv6: ${ddnsV6}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  ) : null}
+                  {ddns.enabled && (ddns.provider || ddns.domain) ? (
+                    <div className="font-mono text-xs break-all text-slate-600 dark:text-slate-400">
+                      {[ddns.provider, ddns.domain].filter(Boolean).join(' · ')}
+                    </div>
+                  ) : null}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">MyFRITZ!</dt>
+                <dd className="mt-1.5 space-y-1">
+                  <StatusPill tone={addr.myfritz.enabled ? 'emerald' : 'slate'}>
+                    {addr.myfritz.enabled ? addr.myfritz.state || 'Enabled' : 'Disabled'}
+                  </StatusPill>
+                  {addr.myfritz.dyndns_name?.trim() ? (
+                    <div className="font-mono text-xs break-all text-slate-600 dark:text-slate-400">
+                      {addr.myfritz.dyndns_name.trim()}
+                    </div>
+                  ) : null}
+                </dd>
+              </div>
+              {remote && remote.enabled !== undefined && remote.enabled !== null ? (
+                <div>
+                  <dt className="text-xs text-slate-500 dark:text-slate-400">
+                    Remote HTTPS Access
+                  </dt>
+                  <dd className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <StatusPill tone={remote.enabled ? 'amber' : 'slate'}>
+                      {remote.enabled
+                        ? remote.port && remote.port > 0
+                          ? `Enabled (:${remote.port})`
+                          : 'Enabled'
+                        : 'Disabled'}
+                    </StatusPill>
+                    {remote.lets_encrypt_enabled ? (
+                      <StatusPill tone="emerald">
+                        {remote.lets_encrypt_state?.trim()
+                          ? `Let's Encrypt: ${remote.lets_encrypt_state.trim()}`
+                          : "Let's Encrypt"}
+                      </StatusPill>
+                    ) : null}
+                  </dd>
+                </div>
+              ) : null}
+              {showFallback ? (
+                <div>
+                  <dt className="text-xs text-slate-500 dark:text-slate-400">
+                    Fallback Protection
+                  </dt>
+                  <dd className="mt-1.5 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusPill tone={addr.fallback_protection?.active ? 'amber' : 'slate'}>
+                        {fallbackMode}
+                      </StatusPill>
+                      {addr.fallback_protection?.active ? (
+                        <StatusPill tone="amber" dot>
+                          Active
+                        </StatusPill>
+                      ) : null}
+                    </div>
+                    {addr.fallback_protection?.primary_access ||
+                    addr.fallback_protection?.secondary_access ? (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {[
+                          addr.fallback_protection.primary_access,
+                          addr.fallback_protection.secondary_access,
+                        ]
+                          .filter(Boolean)
+                          .join(' → ')}
+                      </div>
+                    ) : null}
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+          </Card>
+        );
+      })() : null}
 
       {/* Read-Only IPv4 Port Mappings */}
       {internet ? (

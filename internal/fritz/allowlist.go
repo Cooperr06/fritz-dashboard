@@ -25,10 +25,11 @@ var allowedTR064 = map[string]map[string]struct{}{
 		"GetInfo": {},
 	},
 	"urn:dslforum-org:service:WANCommonInterfaceConfig:1": {
-		"GetCommonLinkProperties":    {},
-		"X_AVM-DE_GetActiveProvider": {},
-		"X_AVM-DE_GetAddonInfos":     {},
-		"X_AVM-DE_GetOnlineMonitor":  {},
+		"GetCommonLinkProperties":            {},
+		"X_AVM-DE_GetActiveProvider":         {},
+		"X_AVM-DE_GetAddonInfos":             {},
+		"X_AVM-DE_GetOnlineMonitor":          {},
+		"X_AVM-DE_GetFallbackProtectionInfo": {},
 	},
 	"urn:dslforum-org:service:WANDSLInterfaceConfig:1": {
 		"GetInfo":                     {},
@@ -79,6 +80,7 @@ var allowedTR064 = map[string]map[string]struct{}{
 	"urn:dslforum-org:service:X_AVM-DE_OnTel:1": {
 		"GetCallList":        {},
 		"GetDECTHandsetList": {},
+		"GetDeflections":     {},
 	},
 	"urn:dslforum-org:service:X_VoIP:1": {
 		"X_AVM-DE_GetNumbers": {},
@@ -97,6 +99,25 @@ var allowedTR064 = map[string]map[string]struct{}{
 	"urn:dslforum-org:service:X_AVM-DE_Storage:1": {
 		"GetInfo": {},
 	},
+	"urn:dslforum-org:service:X_AVM-DE_UPnP:1": {
+		"GetInfo": {},
+	},
+	"urn:dslforum-org:service:X_AVM-DE_WebDAVClient:1": {
+		"GetInfo": {},
+	},
+	"urn:dslforum-org:service:X_AVM-DE_Auth:1": {
+		"GetInfo": {},
+	},
+	"urn:dslforum-org:service:X_AVM-DE_Homeplug:1": {
+		"GetNumberOfDeviceEntries": {},
+		"GetGenericDeviceEntry":    {},
+	},
+	"urn:dslforum-org:service:ManagementServer:1": {
+		"GetInfo": {},
+	},
+	"urn:dslforum-org:service:WANEthernetLinkConfig:1": {
+		"GetEthernetLinkStatus": {},
+	},
 }
 
 func wlanAllowedActions() map[string]struct{} {
@@ -108,15 +129,19 @@ func wlanAllowedActions() map[string]struct{} {
 		"X_AVM-DE_GetWLANDeviceListPath": {},
 		"X_AVM-DE_GetWLANExtInfo":        {},
 		"X_AVM-DE_GetNightControl":       {},
+		"X_AVM-DE_GetWPSInfo":            {},
+		"X_AVM-DE_GetIPTVOptimized":      {},
 	}
 }
 
 // allowedIGD is the immutable compile-time allowlist of strictly read-only UPnP IGD/IGD2 actions.
 var allowedIGD = map[string]map[string]struct{}{
 	"urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1": {
-		"GetAddonInfos": {},
+		"GetAddonInfos":            {},
+		"X_AVM_DE_GetDsliteStatus": {},
 	},
 	"urn:schemas-upnp-org:service:WANIPConnection:2": {
+		"GetExternalIPAddress":            {},
 		"X_AVM_DE_GetExternalIPv6Address": {},
 		"X_AVM_DE_GetIPv6Prefix":          {},
 		"X_AVM_DE_GetDNSServer":           {},

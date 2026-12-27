@@ -1240,3 +1240,242 @@ func TestHandleInternetAndOverviewSanitizeLegacyMixedIPv4IPv6Snapshot(t *testing
 		t.Fatalf("overview internet.ipv4 = %q, want empty", ovResp.Internet.IPv4)
 	}
 }
+
+func TestExtendedAPIContractFields(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "ext_api.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Unix()
+	_ = st.SaveSnapshot(ctx, "wan", []byte(`{
+		"status":"Connected",
+		"connection_type":"IP_Routed",
+		"access_type":"DSL",
+		"physical_link_status":"Up",
+		"last_connection_error":"ERROR_NONE",
+		"nat_enabled":true,
+		"dslite_active":true,
+		"provider":"Example ISP",
+		"ipv4":"198.51.100.1",
+		"gateway":"198.51.100.254",
+		"dns_ipv4":["192.0.2.1"],
+		"ipv6":"2001:db8::1",
+		"ipv6_status":"Connected",
+		"ipv6_uptime_seconds":600,
+		"ipv6_prefix":"2001:db8:1::/56",
+		"dns_ipv6":["2001:db8::53"],
+		"ipv6_firewall_enabled":true,
+		"ipv6_inbound_pinhole_allowed":false,
+		"ddns_enabled":true,
+		"ddns_provider":"example-ddns",
+		"ddns_domain":"router.example.test",
+		"ddns_status":"updated",
+		"ddns_status_ipv4":"updated",
+		"ddns_status_ipv6":"idle",
+		"ddns_mode":"ddns_v4",
+		"remote_access_enabled":true,
+		"remote_access_port":443,
+		"lets_encrypt_enabled":true,
+		"lets_encrypt_state":"installed",
+		"myfritz_enabled":true,
+		"myfritz_state":"registered",
+		"myfritz_dyndns_name":"router.myfritz.test",
+		"myfritz_registered":true,
+		"fallback_mode":"Automatic",
+		"fallback_active":false,
+		"fallback_primary":"DSL",
+		"fallback_secondary":"LTE",
+		"port_mappings":[]
+	}`), now)
+	_ = st.SaveSnapshot(ctx, "dsl", []byte(`{
+		"available":true,
+		"status":"Up",
+		"modulation":"VDSL2",
+		"profile":"17a",
+		"data_path":"Fast",
+		"power_down_dbm":13.4,
+		"power_up_dbm":11.8,
+		"atur_vendor":"AVM",
+		"atur_country":"0400",
+		"diagnose_state":"NO_ERROR",
+		"cable_nok_distance":5
+	}`), now)
+	_ = st.SaveSnapshot(ctx, "lan_dhcp", []byte(`{
+		"ports":[],
+		"bytes_rx":100,
+		"bytes_tx":200,
+		"packets_rx":11,
+		"packets_tx":22,
+		"dhcp_enabled":true,
+		"dhcp_relay":false,
+		"dns_servers":"192.0.2.1",
+		"min_ip":"192.0.2.10",
+		"max_ip":"192.0.2.100",
+		"subnet_mask":"255.255.255.0",
+		"gateway":"192.0.2.1",
+		"domain":"fritz.box"
+	}`), now)
+	_ = st.SaveSnapshot(ctx, "wlan", []byte(`{
+		"radios":[{
+			"id":1,
+			"band":"5GHz",
+			"enabled":true,
+			"ssid":"HomeNet",
+			"bssid":"02:00:00:00:00:01",
+			"channel":36,
+			"auto_channel":true,
+			"standard":"ax",
+			"security":"WPA3",
+			"max_bit_rate":"2400",
+			"mac_filter_enabled":true,
+			"user_isolation":false,
+			"wps_mode":"pbc",
+			"wps_status":"inactive",
+			"iptv_optimized":true,
+			"width_mhz":160
+		}],
+		"stations":[{
+			"mac":"02:00:00:00:00:10",
+			"name":"Laptop",
+			"ip":"192.0.2.10",
+			"band":"5GHz",
+			"signal_percent":85,
+			"rx_mbps":1200,
+			"tx_mbps":1200,
+			"channel_width":160
+		}]
+	}`), now)
+	_ = st.SaveSnapshot(ctx, "device", []byte(`{
+		"model":"FRITZ!Box Test",
+		"manufacturer":"AVM",
+		"hardware_rev":"259",
+		"fritz_os":"8.55",
+		"update_available":true,
+		"available_version":"8.60",
+		"update_state":"UpdateAvailable",
+		"auto_update_mode":"check",
+		"build_type":"release",
+		"last_fw_version":"8.02",
+		"uptime_seconds":1234,
+		"local_time":"2026-12-27T12:00:00+01:00",
+		"timezone":"Europe/Berlin",
+		"ntp_server":"pool.ntp.org",
+		"ntp_server_2":"time.example.test",
+		"daylight_savings_used":true,
+		"nas_enabled":true,
+		"ftp_enabled":true,
+		"ftp_status":"Enabled",
+		"smb_enabled":false,
+		"ftp_wan_enabled":false,
+		"ftp_wan_ssl_only":true,
+		"ftp_wan_port":49152,
+		"services":{
+			"upnp_enabled":true,
+			"upnp_media_server":false,
+			"webdav_enabled":true,
+			"webdav_mountpoint":"Cloud",
+			"two_factor_enabled":true,
+			"remote_access_enabled":true,
+			"lets_encrypt_enabled":true,
+			"lets_encrypt_state":"installed",
+			"tr069_upgrades_managed":false,
+			"tr069_periodic_inform":true
+		},
+		"homeplug_devices":[{
+			"mac":"02:00:00:00:00:77",
+			"active":true,
+			"name":"PLC-1",
+			"model":"FRITZ!Powerline 1260",
+			"update_available":true
+		}]
+	}`), now)
+	_ = st.SaveSnapshot(ctx, "telephony", []byte(`{
+		"available":true,
+		"numbers":[],
+		"dect_handsets":[{"id":1,"name":"Handset 1","model":"FRITZ!Fon","status":"connected","update_available":true}],
+		"clients":[{"phone_name":"Desk","internal_number":"**620","external_registration":"0"}],
+		"deflections":[{"id":0,"enabled":true,"type":"fromNumber","number":"03000001","deflection_to_number":"03000002","mode":"eImmediately"}],
+		"tam":[],
+		"calls":[]
+	}`), now)
+	_ = st.SaveSnapshot(ctx, "smarthome", []byte(`{
+		"available":true,
+		"devices":[{
+			"ain":"00000 0000001",
+			"name":"Thermo",
+			"type":"thermostat",
+			"product_name":"FRITZ!DECT 302",
+			"firmware_version":"05.12",
+			"manufacturer":"AVM",
+			"present":true,
+			"switch_state":"on",
+			"switch_mode":"AUTO",
+			"switch_lock":true,
+			"comfort_temp_c":22.0,
+			"eco_temp_c":16.0
+		}]
+	}`), now)
+
+	srv := NewServer(st, nil, nil, nil, nil, nil)
+	check := func(name string, fn http.HandlerFunc, target string, wantSubstrings ...string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		fn(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d body=%s", name, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		for _, sub := range wantSubstrings {
+			if !strings.Contains(body, sub) {
+				t.Errorf("%s missing %s in body=%s", name, sub, body)
+			}
+		}
+	}
+
+	check("/api/internet", srv.handleInternet, "/api/internet?range=24h",
+		`"connection_type":"IP_Routed"`, `"access_type":"DSL"`, `"physical_link_status":"Up"`,
+		`"last_connection_error":"ERROR_NONE"`, `"nat_enabled":true`, `"dslite_active":true`,
+		`"ipv6_status":"Connected"`, `"ipv6_uptime_seconds":600`, `"ipv6_inbound_pinhole_allowed":false`,
+		`"status_ipv4":"updated"`, `"status_ipv6":"idle"`, `"mode":"ddns_v4"`,
+		`"dyndns_name":"router.myfritz.test"`, `"device_registered":true`,
+		`"remote_access":{`, `"lets_encrypt_state":"installed"`, `"port":443`,
+		`"fallback_protection":{`, `"secondary_access":"LTE"`,
+	)
+	check("/api/dsl", srv.handleDSL, "/api/dsl?range=24h",
+		`"status":"Up"`, `"modulation":"VDSL2"`, `"profile":"17a"`, `"data_path":"Fast"`,
+		`"power_down_dbm":13.4`, `"power_up_dbm":11.8`, `"atur_vendor":"AVM"`, `"atur_country":"0400"`,
+		`"diagnose_state":"NO_ERROR"`, `"cable_nok_distance":5`,
+	)
+	check("/api/network", srv.handleNetwork, "/api/network?range=24h",
+		`"packets_rx":11`, `"packets_tx":22`,
+		`"dns_servers":"192.0.2.1"`, `"dhcp_relay":false`,
+		`"powerline":[{`, `"02:00:00:00:00:77"`,
+	)
+	check("/api/wifi", srv.handleWiFi, "/api/wifi?range=24h",
+		`"max_bit_rate":"2400"`, `"mac_filter_enabled":true`, `"user_isolation":false`,
+		`"wps_mode":"pbc"`, `"wps_status":"inactive"`, `"iptv_optimized":true`,
+		`"channel_width":160`,
+	)
+	check("/api/system", srv.handleSystem, "/api/system?range=24h",
+		`"manufacturer":"AVM"`, `"available_version":"8.60"`, `"update_state":"UpdateAvailable"`,
+		`"auto_update_mode":"check"`, `"build_type":"release"`, `"last_fw_version":"8.02"`,
+		`"ntp_server_2":"time.example.test"`, `"daylight_savings_used":true`,
+		`"ftp_enabled":true`, `"ftp_status":"Enabled"`, `"smb_enabled":false`,
+		`"ftp_wan_enabled":false`, `"ftp_wan_ssl_only":true`, `"ftp_wan_port":49152`,
+		`"services":{`, `"upnp_enabled":true`, `"upnp_media_server":false`,
+		`"webdav_enabled":true`, `"webdav_mountpoint":"Cloud"`, `"two_factor_enabled":true`,
+		`"tr069_upgrades_managed":false`, `"tr069_periodic_inform":true`,
+	)
+	check("/api/telephony", srv.handleTelephony, "/api/telephony",
+		`"update_available":true`, `"clients":[{`, `"phone_name":"Desk"`,
+		`"deflections":[{`, `"deflection_to_number":"03000002"`,
+	)
+	check("/api/smarthome", srv.handleSmartHome, "/api/smarthome",
+		`"firmware_version":"05.12"`, `"manufacturer":"AVM"`,
+		`"switch_mode":"AUTO"`, `"switch_lock":true`,
+		`"comfort_temp_c":22`, `"eco_temp_c":16`,
+	)
+}

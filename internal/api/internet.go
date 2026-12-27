@@ -170,22 +170,48 @@ func (s *Server) handleInternet(w http.ResponseWriter, r *http.Request) {
 		"series":       series,
 		"daily_volume": daily,
 		"addressing": map[string]any{
-			"ipv4":                  wan.IPv4,
-			"gateway":               wan.Gateway,
-			"dns_ipv4":              wan.DNSIPv4,
-			"ipv6":                  wan.IPv6,
-			"ipv6_prefix":           wan.IPv6Prefix,
-			"dns_ipv6":              wan.DNSIPv6,
-			"ipv6_firewall_enabled": wan.IPv6FirewallEnabled,
+			"connection_type":              wan.ConnectionType,
+			"access_type":                  wan.AccessType,
+			"physical_link_status":         wan.PhysicalLinkStatus,
+			"last_connection_error":        wan.LastConnectionError,
+			"nat_enabled":                  wan.NATEnabled,
+			"dslite_active":                wan.DSLiteActive,
+			"ipv4":                         wan.IPv4,
+			"gateway":                      wan.Gateway,
+			"dns_ipv4":                     wan.DNSIPv4,
+			"ipv6":                         wan.IPv6,
+			"ipv6_status":                  wan.IPv6Status,
+			"ipv6_uptime_seconds":          wan.IPv6UptimeSeconds,
+			"ipv6_prefix":                  wan.IPv6Prefix,
+			"dns_ipv6":                     wan.DNSIPv6,
+			"ipv6_firewall_enabled":        wan.IPv6FirewallEnabled,
+			"ipv6_inbound_pinhole_allowed": wan.IPv6InboundPinholeAllowed,
 			"ddns": map[string]any{
-				"enabled":  wan.DDNSEnabled,
-				"provider": wan.DDNSProvider,
-				"domain":   wan.DDNSDomain,
-				"status":   wan.DDNSStatus,
+				"enabled":     wan.DDNSEnabled,
+				"provider":    wan.DDNSProvider,
+				"domain":      wan.DDNSDomain,
+				"status":      wan.DDNSStatus,
+				"status_ipv4": wan.DDNSStatusIPv4,
+				"status_ipv6": wan.DDNSStatusIPv6,
+				"mode":        wan.DDNSMode,
 			},
 			"myfritz": map[string]any{
-				"enabled": wan.MyFritzEnabled,
-				"state":   wan.MyFritzState,
+				"enabled":           wan.MyFritzEnabled,
+				"state":             wan.MyFritzState,
+				"dyndns_name":       wan.MyFritzDynDNSName,
+				"device_registered": wan.MyFritzRegistered,
+			},
+			"remote_access": map[string]any{
+				"enabled":              wan.RemoteAccessEnabled,
+				"port":                 wan.RemoteAccessPort,
+				"lets_encrypt_enabled": wan.LetsEncryptEnabled,
+				"lets_encrypt_state":   wan.LetsEncryptState,
+			},
+			"fallback_protection": map[string]any{
+				"mode":             wan.FallbackMode,
+				"active":           wan.FallbackActive,
+				"primary_access":   wan.FallbackPrimary,
+				"secondary_access": wan.FallbackSecondary,
 			},
 		},
 		"port_mappings": portMappings,
@@ -203,6 +229,19 @@ func (s *Server) handleDSL(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().Unix()
 
 	avail, dslMeta := s.dslAvailability(ctx)
+	var dslExtra struct {
+		Status           string   `json:"status"`
+		Modulation       string   `json:"modulation"`
+		Profile          string   `json:"profile"`
+		DataPath         string   `json:"data_path"`
+		PowerDownDBM     *float64 `json:"power_down_dbm"`
+		PowerUpDBM       *float64 `json:"power_up_dbm"`
+		ATURVendor       string   `json:"atur_vendor"`
+		ATURCountry      string   `json:"atur_country"`
+		DiagnoseState    string   `json:"diagnose_state"`
+		CableNokDistance *int     `json:"cable_nok_distance"`
+	}
+	s.loadJSONSnapshot(ctx, "dsl", &dslExtra)
 
 	latest, err := s.store.GetLatestDSL(ctx)
 	if err != nil {
@@ -217,7 +256,26 @@ func (s *Server) handleDSL(w http.ResponseWriter, r *http.Request) {
 		series = []store.DSLSample{}
 	}
 
+	powerDownDBM := float64(0)
+	powerUpDBM := float64(0)
+	if dslExtra.PowerDownDBM != nil {
+		powerDownDBM = *dslExtra.PowerDownDBM
+	}
+	if dslExtra.PowerUpDBM != nil {
+		powerUpDBM = *dslExtra.PowerUpDBM
+	}
+
 	current := map[string]any{
+		"status":              dslExtra.Status,
+		"modulation":          dslExtra.Modulation,
+		"profile":             dslExtra.Profile,
+		"data_path":           dslExtra.DataPath,
+		"power_down_dbm":      powerDownDBM,
+		"power_up_dbm":        powerUpDBM,
+		"atur_vendor":         dslExtra.ATURVendor,
+		"atur_country":        dslExtra.ATURCountry,
+		"diagnose_state":      dslExtra.DiagnoseState,
+		"cable_nok_distance":  dslExtra.CableNokDistance,
 		"down_sync_kbps":      int64(0),
 		"up_sync_kbps":        int64(0),
 		"down_max_kbps":       int64(0),
@@ -245,6 +303,12 @@ func (s *Server) handleDSL(w http.ResponseWriter, r *http.Request) {
 		current["snr_up_db"] = latest.SNRUpDB
 		current["attenuation_down_db"] = latest.AttnDownDB
 		current["attenuation_up_db"] = latest.AttnUpDB
+		if dslExtra.PowerDownDBM == nil {
+			current["power_down_dbm"] = latest.PowerDownDBM
+		}
+		if dslExtra.PowerUpDBM == nil {
+			current["power_up_dbm"] = latest.PowerUpDBM
+		}
 		current["crc_down"] = latest.CRCErrors
 		current["fec_down"] = latest.FECErrors
 		current["hec_down"] = latest.HECErrors

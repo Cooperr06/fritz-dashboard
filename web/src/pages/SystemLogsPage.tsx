@@ -12,6 +12,7 @@ import {
   ScrollText,
   Search,
   Server,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import type { EChartsCoreOption } from 'echarts/core';
@@ -416,6 +417,14 @@ export function SystemLogsPage({
                   {sys.device.model || 'FRITZ!Box'}
                 </dd>
               </div>
+              {sys.device.manufacturer?.trim() ? (
+                <div>
+                  <dt className="text-xs text-slate-500 dark:text-slate-400">Manufacturer</dt>
+                  <dd className="mt-1 text-slate-900 dark:text-slate-100">
+                    {sys.device.manufacturer.trim()}
+                  </dd>
+                </div>
+              ) : null}
               <div>
                 <dt className="text-xs text-slate-500 dark:text-slate-400">Hardware Revision</dt>
                 <dd className="mt-1 font-mono text-slate-900 tabular-nums dark:text-slate-100">
@@ -434,6 +443,30 @@ export function SystemLogsPage({
                   {formatDuration(sys.device.uptime_seconds)}
                 </dd>
               </div>
+              {sys.device.auto_update_mode?.trim() ? (
+                <div>
+                  <dt className="text-xs text-slate-500 dark:text-slate-400">Auto-Update</dt>
+                  <dd className="mt-1 font-mono text-xs text-slate-900 dark:text-slate-100">
+                    {sys.device.auto_update_mode.trim()}
+                  </dd>
+                </div>
+              ) : null}
+              {sys.device.update_state?.trim() ? (
+                <div>
+                  <dt className="text-xs text-slate-500 dark:text-slate-400">Update State</dt>
+                  <dd className="mt-1 font-mono text-xs text-slate-900 dark:text-slate-100">
+                    {sys.device.update_state.trim()}
+                  </dd>
+                </div>
+              ) : null}
+              {sys.device.update_available && sys.device.available_version?.trim() ? (
+                <div>
+                  <dt className="text-xs text-slate-500 dark:text-slate-400">Available Version</dt>
+                  <dd className="mt-1 font-mono text-xs font-semibold text-amber-700 tabular-nums dark:text-amber-300">
+                    {sys.device.available_version.trim()}
+                  </dd>
+                </div>
+              ) : null}
             </dl>
           </Card>
 
@@ -448,7 +481,7 @@ export function SystemLogsPage({
               }
             />
             <div className="space-y-4 p-5 text-xs">
-              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <dt className="text-slate-500 dark:text-slate-400">Local Time</dt>
                   <dd className="mt-0.5 font-mono text-slate-900 tabular-nums dark:text-slate-100">
@@ -457,8 +490,13 @@ export function SystemLogsPage({
                 </div>
                 <div>
                   <dt className="text-slate-500 dark:text-slate-400">Timezone</dt>
-                  <dd className="mt-0.5 font-mono text-slate-900 dark:text-slate-100">
-                    {sys.time.timezone || '—'}
+                  <dd className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-slate-900 dark:text-slate-100">
+                    <span>{sys.time.timezone || '—'}</span>
+                    {sys.time.daylight_savings_used === true ? (
+                      <StatusPill tone="cyan" className="px-1.5 py-0 text-[10px]">
+                        DST
+                      </StatusPill>
+                    ) : null}
                   </dd>
                 </div>
                 <div>
@@ -467,17 +505,48 @@ export function SystemLogsPage({
                     {sys.time.ntp_server || '—'}
                   </dd>
                 </div>
+                {sys.time.ntp_server_2?.trim() ? (
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">NTP Server 2</dt>
+                    <dd className="mt-0.5 truncate font-mono text-slate-900 dark:text-slate-100">
+                      {sys.time.ntp_server_2.trim()}
+                    </dd>
+                  </div>
+                ) : null}
               </dl>
 
               <div className="border-t border-slate-200 pt-3 dark:border-slate-800">
                 <div className="mb-2 flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
                   <HardDrive className="h-3.5 w-3.5 text-slate-400" />
-                  Attached Storage
+                  {sys.storage.devices.length === 0 ? 'Storage Services' : 'Attached Storage'}
                 </div>
                 {sys.storage.devices.length === 0 ? (
-                  <p className="text-slate-500 dark:text-slate-400">
-                    No USB or NAS storage devices attached.
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusPill tone={sys.storage.smb_enabled ?? sys.storage.nas_enabled ? 'emerald' : 'slate'}>
+                      SMB / FRITZ!NAS: {(sys.storage.smb_enabled ?? sys.storage.nas_enabled) ? 'On' : 'Off'}
+                    </StatusPill>
+                    {sys.storage.ftp_enabled !== undefined ? (
+                      <StatusPill tone={sys.storage.ftp_enabled ? 'emerald' : 'slate'}>
+                        FTP: {sys.storage.ftp_enabled ? sys.storage.ftp_status?.trim() || 'On' : 'Off'}
+                      </StatusPill>
+                    ) : null}
+                    {sys.storage.ftp_wan_enabled !== undefined ? (
+                      <StatusPill tone={sys.storage.ftp_wan_enabled ? 'amber' : 'slate'}>
+                        FTP WAN:{' '}
+                        {sys.storage.ftp_wan_enabled
+                          ? [
+                              'On',
+                              sys.storage.ftp_wan_ssl_only ? 'FTPS Only' : '',
+                              sys.storage.ftp_wan_port && sys.storage.ftp_wan_port > 0
+                                ? `:${sys.storage.ftp_wan_port}`
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : 'Off'}
+                      </StatusPill>
+                    ) : null}
+                  </div>
                 ) : (
                   <div className="space-y-2">
                     {sys.storage.devices.map((dev, idx) => {
@@ -523,6 +592,101 @@ export function SystemLogsPage({
           </Card>
         </div>
       ) : null}
+
+      {/* Router Services & Security */}
+      {sys?.services && (() => {
+        const svc = sys.services;
+        const items: Array<{ label: string; value: string; tone: 'emerald' | 'amber' | 'slate'; detail?: string }> = [];
+        if (svc.upnp_enabled !== undefined && svc.upnp_enabled !== null) {
+          items.push({
+            label: 'UPnP Status',
+            value: svc.upnp_enabled ? 'Enabled' : 'Disabled',
+            tone: svc.upnp_enabled ? 'emerald' : 'slate',
+          });
+        }
+        if (svc.upnp_media_server !== undefined && svc.upnp_media_server !== null) {
+          items.push({
+            label: 'UPnP Media Server',
+            value: svc.upnp_media_server ? 'Enabled' : 'Disabled',
+            tone: svc.upnp_media_server ? 'emerald' : 'slate',
+          });
+        }
+        if (svc.two_factor_enabled !== undefined && svc.two_factor_enabled !== null) {
+          items.push({
+            label: '2FA Confirmation',
+            value: svc.two_factor_enabled ? 'Enabled' : 'Disabled',
+            tone: svc.two_factor_enabled ? 'emerald' : 'amber',
+          });
+        }
+        if (svc.remote_access_enabled !== undefined && svc.remote_access_enabled !== null) {
+          items.push({
+            label: 'Remote HTTPS Access',
+            value: svc.remote_access_enabled ? 'Enabled' : 'Disabled',
+            tone: svc.remote_access_enabled ? 'amber' : 'slate',
+          });
+        }
+        if (svc.lets_encrypt_enabled !== undefined && svc.lets_encrypt_enabled !== null) {
+          items.push({
+            label: "Let's Encrypt",
+            value: svc.lets_encrypt_enabled
+              ? svc.lets_encrypt_state?.trim() || 'Enabled'
+              : 'Disabled',
+            tone: svc.lets_encrypt_enabled ? 'emerald' : 'slate',
+          });
+        }
+        if (svc.webdav_enabled !== undefined && svc.webdav_enabled !== null) {
+          items.push({
+            label: 'WebDAV',
+            value: svc.webdav_enabled ? 'Enabled' : 'Disabled',
+            tone: svc.webdav_enabled ? 'emerald' : 'slate',
+            detail:
+              svc.webdav_enabled && svc.webdav_mountpoint?.trim()
+                ? svc.webdav_mountpoint.trim()
+                : undefined,
+          });
+        }
+        if (svc.tr069_upgrades_managed !== undefined && svc.tr069_upgrades_managed !== null) {
+          items.push({
+            label: 'ISP TR-069 Management',
+            value: svc.tr069_upgrades_managed ? 'Enabled' : 'Disabled',
+            tone: svc.tr069_upgrades_managed ? 'amber' : 'slate',
+            detail:
+              svc.tr069_periodic_inform === true ? 'Periodic inform active' : undefined,
+          });
+        }
+
+        if (items.length === 0) return null;
+
+        return (
+          <Card>
+            <CardHeader
+              title="Router Services & Security"
+              subtitle="Read-only state of local discovery, remote access, and management features"
+              icon={<ShieldCheck className="h-4 w-4" />}
+            />
+            <div className="flex flex-wrap gap-3 p-5">
+              {items.map((item) => (
+                <div
+                  key={item.label}
+                  className="flex flex-col gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-800/40"
+                >
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {item.label}
+                  </span>
+                  <StatusPill tone={item.tone} dot className="w-fit">
+                    {item.value}
+                  </StatusPill>
+                  {item.detail ? (
+                    <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                      {item.detail}
+                    </span>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </Card>
+        );
+      })()}
 
       {/* 4-tier Collector Health Matrix */}
       {sys ? (

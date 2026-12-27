@@ -61,25 +61,37 @@ func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 		transitions = []store.ClientEvent{}
 	}
 
+	var dev fritz.DeviceSnapshot
+	s.loadJSONSnapshot(ctx, "device", &dev)
+	powerline := dev.HomeplugDevices
+	if powerline == nil {
+		powerline = []fritz.HomeplugDevice{}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"range":           rng,
 		"topology":        topo,
 		"presence_series": presence,
 		"lan": map[string]any{
-			"ports":     ld.Ports,
-			"bytes_rx":  ld.BytesRX,
-			"bytes_tx":  ld.BytesTX,
-			"errors_rx": ld.ErrorsRX,
-			"errors_tx": ld.ErrorsTX,
+			"ports":      ld.Ports,
+			"bytes_rx":   ld.BytesRX,
+			"bytes_tx":   ld.BytesTX,
+			"packets_rx": ld.PacketsRX,
+			"packets_tx": ld.PacketsTX,
+			"errors_rx":  ld.ErrorsRX,
+			"errors_tx":  ld.ErrorsTX,
 		},
 		"dhcp": map[string]any{
 			"enabled":     ld.DHCPEnable,
+			"dhcp_relay":  ld.DHCPRelay,
+			"dns_servers": ld.DNSServers,
 			"min_ip":      ld.MinIP,
 			"max_ip":      ld.MaxIP,
 			"subnet_mask": ld.SubnetMask,
 			"gateway":     ld.Gateway,
 			"domain":      ld.Domain,
 		},
+		"powerline":   powerline,
 		"hosts":       hosts,
 		"transitions": transitions,
 	})
@@ -542,22 +554,28 @@ func (s *Server) handleWiFi(w http.ResponseWriter, r *http.Request) {
 			band = "Guest"
 		}
 		radiosOut = append(radiosOut, map[string]any{
-			"id":            rad.ID,
-			"band":          band,
-			"enabled":       rad.Enabled,
-			"ssid":          rad.SSID,
-			"bssid":         rad.BSSID,
-			"channel":       rad.Channel,
-			"auto_channel":  rad.AutoChannel,
-			"standard":      rad.Standard,
-			"security":      rad.Security,
-			"width_mhz":     rad.WidthMHz,
-			"night_control": rad.NightControl,
-			"tx_packets":    rad.TXPackets,
-			"rx_packets":    rad.RXPackets,
-			"tx_errors":     rad.TXErrors,
-			"rx_errors":     rad.RXErrors,
-			"client_count":  rad.ClientCount,
+			"id":                 rad.ID,
+			"band":               band,
+			"enabled":            rad.Enabled,
+			"ssid":               rad.SSID,
+			"bssid":              rad.BSSID,
+			"channel":            rad.Channel,
+			"auto_channel":       rad.AutoChannel,
+			"standard":           rad.Standard,
+			"security":           rad.Security,
+			"max_bit_rate":       rad.MaxBitRate,
+			"mac_filter_enabled": rad.MACFilterEnabled,
+			"user_isolation":     rad.UserIsolation,
+			"wps_mode":           rad.WPSMode,
+			"wps_status":         rad.WPSStatus,
+			"iptv_optimized":     rad.IPTVOptimized,
+			"width_mhz":          rad.WidthMHz,
+			"night_control":      rad.NightControl,
+			"tx_packets":         rad.TXPackets,
+			"rx_packets":         rad.RXPackets,
+			"tx_errors":          rad.TXErrors,
+			"rx_errors":          rad.RXErrors,
+			"client_count":       rad.ClientCount,
 		})
 	}
 

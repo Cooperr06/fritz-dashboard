@@ -205,8 +205,18 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
         key: 'band',
         label: 'Band',
         sortValue: (st) => normalizeBandLabel(st.band),
-        searchValue: (st) => `${st.band} ${normalizeBandLabel(st.band)}`,
-        render: (st) => <StatusPill tone="emerald">{normalizeBandLabel(st.band)}</StatusPill>,
+        searchValue: (st) =>
+          `${st.band} ${normalizeBandLabel(st.band)}${st.channel_width && st.channel_width > 0 ? ` ${st.channel_width} MHz` : ''}`,
+        render: (st) => (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusPill tone="emerald">{normalizeBandLabel(st.band)}</StatusPill>
+            {st.channel_width && st.channel_width > 0 ? (
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                {st.channel_width} MHz
+              </span>
+            ) : null}
+          </div>
+        ),
       },
       {
         key: 'signal',
@@ -330,8 +340,15 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
                 <div>
                   <dt className="text-slate-500 dark:text-slate-400">Standard / Width</dt>
                   <dd className="mt-0.5 font-mono text-slate-900 tabular-nums dark:text-slate-100">
-                    {radio.standard || '—'}
-                    {radio.width_mhz !== null && radio.width_mhz > 0 ? ` · ${radio.width_mhz} MHz` : ''}
+                    <div>
+                      {radio.standard || '—'}
+                      {radio.width_mhz !== null && radio.width_mhz > 0 ? ` · ${radio.width_mhz} MHz` : ''}
+                    </div>
+                    {radio.max_bit_rate?.trim() ? (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Max: {radio.max_bit_rate.trim()}
+                      </div>
+                    ) : null}
                   </dd>
                 </div>
                 <div>
@@ -353,24 +370,46 @@ export function WifiPage({ range, theme, revisions, onOpenDevice }: WifiPageProp
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500 dark:text-slate-400">TX / RX Errors</dt>
-                  <dd
-                    className={`mt-0.5 font-mono text-[11px] tabular-nums ${
-                      (radio.tx_errors ?? 0) > 0 || (radio.rx_errors ?? 0) > 0
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {radio.tx_errors === null && radio.rx_errors === null
-                      ? '—'
-                      : `${formatNumber(radio.tx_errors)} / ${formatNumber(radio.rx_errors)}`}
+                  <dt className="text-slate-500 dark:text-slate-400">Radio Controls</dt>
+                  <dd className="mt-0.5 space-y-0.5 text-[11px] text-slate-700 dark:text-slate-300">
+                    {radio.mac_filter_enabled !== undefined ? (
+                      <div>
+                        MAC Filter:{' '}
+                        <span className="font-medium">
+                          {radio.mac_filter_enabled ? 'On' : 'Off'}
+                        </span>
+                      </div>
+                    ) : null}
+                    {radio.wps_status?.trim() || radio.wps_mode?.trim() ? (
+                      <div>
+                        WPS:{' '}
+                        <span className="font-medium">
+                          {[radio.wps_status?.trim(), radio.wps_mode?.trim()]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </div>
+                    ) : null}
+                    {radio.mac_filter_enabled === undefined &&
+                    !radio.wps_status?.trim() &&
+                    !radio.wps_mode?.trim() ? (
+                      <span className="font-mono text-slate-400 dark:text-slate-500">—</span>
+                    ) : null}
                   </dd>
                 </div>
               </dl>
 
-              {radio.night_control ? (
-                <div className="mt-3 border-t border-slate-200 pt-2.5 dark:border-slate-800">
-                  <StatusPill tone="amber">Night control schedule active</StatusPill>
+              {radio.night_control || radio.iptv_optimized || radio.user_isolation ? (
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+                  {radio.night_control ? (
+                    <StatusPill tone="amber">Night control schedule active</StatusPill>
+                  ) : null}
+                  {radio.iptv_optimized ? (
+                    <StatusPill tone="cyan">IPTV Optimized</StatusPill>
+                  ) : null}
+                  {radio.user_isolation ? (
+                    <StatusPill tone="slate">Client Isolation</StatusPill>
+                  ) : null}
                 </div>
               ) : null}
             </Card>

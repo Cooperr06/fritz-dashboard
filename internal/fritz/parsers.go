@@ -91,29 +91,34 @@ func parseBool(raw string) bool {
 
 // DSLInfo holds scaled DSL line parameters (SNR/attenuation/power in dB/dBm).
 type DSLInfo struct {
-	Enabled         bool
-	Status          string
-	ModulationType  string
-	CurrentProfile  string
-	DownCurrKBPS    int64
-	UpCurrKBPS      int64
-	DownMaxKBPS     int64
-	UpMaxKBPS       int64
-	SNRDownDB       float64
-	SNRUpDB         float64
-	AttnDownDB      float64
-	AttnUpDB        float64
-	PowerDownDBM    float64
-	PowerUpDBM      float64
-	FECErrors       int64
-	CRCErrors       int64
-	ATUCCRCErrors   int64
-	ATUCFECErrors   int64
-	HECErrors       int64
-	ATUCHECErrors   int64
-	ErroredSecs     int64
-	SeverelyErrSecs int64
-	LinkRetrains    int64
+	Enabled          bool
+	Status           string
+	ModulationType   string
+	CurrentProfile   string
+	DataPath         string
+	ATURVendor       string
+	ATURCountry      string
+	DiagnoseState    string
+	CableNokDistance *int
+	DownCurrKBPS     int64
+	UpCurrKBPS       int64
+	DownMaxKBPS      int64
+	UpMaxKBPS        int64
+	SNRDownDB        float64
+	SNRUpDB          float64
+	AttnDownDB       float64
+	AttnUpDB         float64
+	PowerDownDBM     float64
+	PowerUpDBM       float64
+	FECErrors        int64
+	CRCErrors        int64
+	ATUCCRCErrors    int64
+	ATUCFECErrors    int64
+	HECErrors        int64
+	ATUCHECErrors    int64
+	ErroredSecs      int64
+	SeverelyErrSecs  int64
+	LinkRetrains     int64
 }
 
 // ParseDSLInfo parses WANDSLInterfaceConfig:1 GetInfo or X_AVM-DE_GetDSLInfo output.
@@ -124,6 +129,9 @@ func ParseDSLInfo(fields map[string]string) DSLInfo {
 		Status:         fields["NewStatus"],
 		ModulationType: fields["NewModulationType"],
 		CurrentProfile: fields["NewCurrentProfile"],
+		DataPath:       strings.TrimSpace(fields["NewDataPath"]),
+		ATURVendor:     strings.TrimSpace(fields["NewATURVendor"]),
+		ATURCountry:    strings.TrimSpace(fields["NewATURCountry"]),
 		DownCurrKBPS:   parseInt64(fields["NewDownstreamCurrRate"]),
 		UpCurrKBPS:     parseInt64(fields["NewUpstreamCurrRate"]),
 		DownMaxKBPS:    parseInt64(fields["NewDownstreamMaxRate"]),
@@ -404,6 +412,8 @@ type WLANDevice struct {
 	MACAddress     string `json:"mac"`
 	IPAddress      string `json:"ip"`
 	Speed          int    `json:"speed"`
+	SpeedRX        int    `json:"speed_rx,omitempty"`
+	ChannelWidth   int    `json:"channel_width,omitempty"`
 	SignalStrength int    `json:"signal_strength"`
 }
 
@@ -415,6 +425,8 @@ func ParseWLANDeviceListXML(data []byte) ([]WLANDevice, error) {
 			MACAddress     string `xml:"AssociatedDeviceMACAddress"`
 			IPAddress      string `xml:"AssociatedDeviceIPAddress"`
 			Speed          string `xml:"X_AVM-DE_Speed"`
+			SpeedRX        string `xml:"X_AVM-DE_SpeedRX"`
+			ChannelWidth   string `xml:"X_AVM-DE_ChannelWidth"`
 			SignalStrength string `xml:"X_AVM-DE_SignalStrength"`
 		} `xml:"Item"`
 	}
@@ -429,6 +441,8 @@ func ParseWLANDeviceListXML(data []byte) ([]WLANDevice, error) {
 			MACAddress:     strings.ToUpper(strings.TrimSpace(it.MACAddress)),
 			IPAddress:      strings.TrimSpace(it.IPAddress),
 			Speed:          parseInt(it.Speed),
+			SpeedRX:        parseInt(it.SpeedRX),
+			ChannelWidth:   parseInt(it.ChannelWidth),
 			SignalStrength: parseInt(it.SignalStrength),
 		})
 	}
@@ -550,6 +564,112 @@ func ParseVoIPNumbersXML(rawXML string) ([]VoIPNumber, error) {
 	return out, nil
 }
 
+// VoIPClient represents a registered IP telephone / VoIP client without secrets.
+type VoIPClient struct {
+	PhoneName            string `json:"phone_name"`
+	InternalNumber       string `json:"internal_number"`
+	ExternalRegistration string `json:"external_registration"`
+}
+
+// ParseVoIPClientsXML parses NewX_AVM-DE_ClientList XML from X_VoIP:1#X_AVM-DE_GetClients.
+// Credentials such as client usernames and passwords are intentionally ignored.
+func ParseVoIPClientsXML(rawXML string) ([]VoIPClient, error) {
+	if strings.TrimSpace(rawXML) == "" {
+		return []VoIPClient{}, nil
+	}
+	type clientItem struct {
+		XPhoneName       string `xml:"X_AVM-DE_PhoneName"`
+		PhoneName        string `xml:"PhoneName"`
+		PhoneNameAttr    string `xml:"PhoneName,attr"`
+		XInternalNum     string `xml:"X_AVM-DE_InternalNumber"`
+		InternalNum      string `xml:"InternalNumber"`
+		InternalNumAttr  string `xml:"InternalNumber,attr"`
+		XExternalReg     string `xml:"X_AVM-DE_ExternalRegistration"`
+		ExternalReg      string `xml:"ExternalRegistration"`
+		ExternalRegAttr  string `xml:"ExternalRegistration,attr"`
+		XPhoneNameAttr   string `xml:"X_AVM-DE_PhoneName,attr"`
+		XInternalNumAttr string `xml:"X_AVM-DE_InternalNumber,attr"`
+		XExternalRegAttr string `xml:"X_AVM-DE_ExternalRegistration,attr"`
+	}
+	var raw struct {
+		Items   []clientItem `xml:"Item"`
+		Clients []clientItem `xml:"Client"`
+	}
+	dec := NewXMLDecoder(strings.NewReader(rawXML))
+	if err := dec.Decode(&raw); err != nil {
+		return nil, err
+	}
+	firstNonEmpty := func(vals ...string) string {
+		for _, v := range vals {
+			if s := strings.TrimSpace(v); s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	src := raw.Items
+	if len(src) == 0 {
+		src = raw.Clients
+	}
+	out := make([]VoIPClient, 0, len(src))
+	for _, it := range src {
+		out = append(out, VoIPClient{
+			PhoneName:            firstNonEmpty(it.XPhoneName, it.PhoneName, it.XPhoneNameAttr, it.PhoneNameAttr),
+			InternalNumber:       firstNonEmpty(it.XInternalNum, it.InternalNum, it.XInternalNumAttr, it.InternalNumAttr),
+			ExternalRegistration: firstNonEmpty(it.XExternalReg, it.ExternalReg, it.XExternalRegAttr, it.ExternalRegAttr),
+		})
+	}
+	return out, nil
+}
+
+// CallDeflection represents a call forwarding rule from X_AVM-DE_OnTel:1#GetDeflections.
+type CallDeflection struct {
+	ID                 int    `json:"id"`
+	Enabled            bool   `json:"enabled"`
+	Type               string `json:"type"`
+	Number             string `json:"number"`
+	DeflectionToNumber string `json:"deflection_to_number"`
+	Mode               string `json:"mode"`
+}
+
+// ParseDeflectionsXML parses NewDeflectionList XML from X_AVM-DE_OnTel:1#GetDeflections.
+func ParseDeflectionsXML(rawXML string) ([]CallDeflection, error) {
+	if strings.TrimSpace(rawXML) == "" {
+		return []CallDeflection{}, nil
+	}
+	var raw struct {
+		Items []struct {
+			DeflectionID       string `xml:"DeflectionId"`
+			ID                 string `xml:"Id"`
+			Enable             string `xml:"Enable"`
+			Type               string `xml:"Type"`
+			Number             string `xml:"Number"`
+			DeflectionToNumber string `xml:"DeflectionToNumber"`
+			Mode               string `xml:"Mode"`
+		} `xml:"Item"`
+	}
+	dec := NewXMLDecoder(strings.NewReader(rawXML))
+	if err := dec.Decode(&raw); err != nil {
+		return nil, err
+	}
+	out := make([]CallDeflection, 0, len(raw.Items))
+	for _, it := range raw.Items {
+		idStr := strings.TrimSpace(it.DeflectionID)
+		if idStr == "" {
+			idStr = strings.TrimSpace(it.ID)
+		}
+		out = append(out, CallDeflection{
+			ID:                 parseInt(idStr),
+			Enabled:            parseBool(it.Enable),
+			Type:               strings.TrimSpace(it.Type),
+			Number:             strings.TrimSpace(it.Number),
+			DeflectionToNumber: strings.TrimSpace(it.DeflectionToNumber),
+			Mode:               strings.TrimSpace(it.Mode),
+		})
+	}
+	return out, nil
+}
+
 // TAMEntry represents a Telephone Answering Machine instance.
 type TAMEntry struct {
 	Index    int    `json:"index"`
@@ -627,17 +747,23 @@ func ParseFilterProfilesXML(rawXML string) ([]FilterProfile, error) {
 
 // HomeautoDevice represents a FRITZ!Smart Home device from X_AVM-DE_Homeauto:1.
 type HomeautoDevice struct {
-	AIN         string   `json:"ain"`
-	Name        string   `json:"name"`
-	Type        string   `json:"type"`
-	ProductName string   `json:"product_name,omitempty"`
-	Present     bool     `json:"present"`
-	SwitchState string   `json:"switch_state,omitempty"`
-	PowerW      *float64 `json:"power_w"`
-	EnergyKWh   *float64 `json:"energy_kwh"`
-	TempC       *float64 `json:"temp_c"`
-	TargetTempC *float64 `json:"target_temp_c"`
-	HKRState    string   `json:"hkr_state,omitempty"`
+	AIN             string   `json:"ain"`
+	Name            string   `json:"name"`
+	Type            string   `json:"type"`
+	ProductName     string   `json:"product_name,omitempty"`
+	FirmwareVersion string   `json:"firmware_version,omitempty"`
+	Manufacturer    string   `json:"manufacturer,omitempty"`
+	Present         bool     `json:"present"`
+	SwitchState     string   `json:"switch_state,omitempty"`
+	SwitchMode      string   `json:"switch_mode,omitempty"`
+	SwitchLock      bool     `json:"switch_lock"`
+	PowerW          *float64 `json:"power_w"`
+	EnergyKWh       *float64 `json:"energy_kwh"`
+	TempC           *float64 `json:"temp_c"`
+	TargetTempC     *float64 `json:"target_temp_c"`
+	ComfortTempC    *float64 `json:"comfort_temp_c"`
+	EcoTempC        *float64 `json:"eco_temp_c"`
+	HKRState        string   `json:"hkr_state,omitempty"`
 }
 
 // ParseHomeautoDevice parses X_AVM-DE_Homeauto:1#GetGenericDeviceInfos fields.
@@ -645,13 +771,15 @@ type HomeautoDevice struct {
 //   - Multimeter power: integer / 100.0 (W; FRITZ!Box TR-064 reports 0.01 W units)
 //   - Multimeter energy: integer / 1000.0 (kWh; Wh -> kWh)
 //   - Temperature: integer / 10.0 (°C)
-//   - HKR target temp: 16..56 -> / 2.0 (°C), 253 -> OFF, 254 -> ON
+//   - HKR target/comfort/eco temp: 16..56 -> / 2.0 (°C), 253 -> OFF, 254 -> ON
 func ParseHomeautoDevice(fields map[string]string) HomeautoDevice {
 	dev := HomeautoDevice{
-		AIN:         strings.TrimSpace(fields["NewAIN"]),
-		Name:        strings.TrimSpace(fields["NewDeviceName"]),
-		ProductName: strings.TrimSpace(fields["NewProductName"]),
-		Present:     strings.EqualFold(strings.TrimSpace(fields["NewPresent"]), "CONNECTED") || parseBool(fields["NewPresent"]),
+		AIN:             strings.TrimSpace(fields["NewAIN"]),
+		Name:            strings.TrimSpace(fields["NewDeviceName"]),
+		ProductName:     strings.TrimSpace(fields["NewProductName"]),
+		FirmwareVersion: strings.TrimSpace(fields["NewFirmwareVersion"]),
+		Manufacturer:    strings.TrimSpace(fields["NewManufacturer"]),
+		Present:         strings.EqualFold(strings.TrimSpace(fields["NewPresent"]), "CONNECTED") || parseBool(fields["NewPresent"]),
 	}
 
 	switchEnabled := strings.EqualFold(strings.TrimSpace(fields["NewSwitchIsEnabled"]), "ENABLED")
@@ -674,6 +802,10 @@ func ParseHomeautoDevice(fields map[string]string) HomeautoDevice {
 
 	if switchEnabled {
 		dev.SwitchState = strings.ToLower(strings.TrimSpace(fields["NewSwitchState"]))
+		if mode := strings.TrimSpace(fields["NewSwitchMode"]); mode != "" && !strings.EqualFold(mode, "INVALID") {
+			dev.SwitchMode = mode
+		}
+		dev.SwitchLock = parseBool(fields["NewSwitchLock"])
 	}
 
 	if mmEnabled {
@@ -714,6 +846,14 @@ func ParseHomeautoDevice(fields map[string]string) HomeautoDevice {
 				dev.HKRState = "ON"
 				dev.SwitchState = "on"
 			}
+		}
+		if n, ok := parseOptionalInt64(fields["NewHkrComfortTemperature"]); ok && n >= 16 && n <= 56 {
+			v := float64(n) / 2.0
+			dev.ComfortTempC = &v
+		}
+		if n, ok := parseOptionalInt64(fields["NewHkrReduceTemperature"]); ok && n >= 16 && n <= 56 {
+			v := float64(n) / 2.0
+			dev.EcoTempC = &v
 		}
 	}
 

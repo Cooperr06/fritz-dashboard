@@ -31,6 +31,12 @@ const (
 	svcTAM          = "urn:dslforum-org:service:X_AVM-DE_TAM:1"
 	svcHomeauto     = "urn:dslforum-org:service:X_AVM-DE_Homeauto:1"
 	svcStorage      = "urn:dslforum-org:service:X_AVM-DE_Storage:1"
+	svcUPnP         = "urn:dslforum-org:service:X_AVM-DE_UPnP:1"
+	svcWebDAV       = "urn:dslforum-org:service:X_AVM-DE_WebDAVClient:1"
+	svcAuth         = "urn:dslforum-org:service:X_AVM-DE_Auth:1"
+	svcHomeplug     = "urn:dslforum-org:service:X_AVM-DE_Homeplug:1"
+	svcMgmtServer   = "urn:dslforum-org:service:ManagementServer:1"
+	svcWANEthLink   = "urn:dslforum-org:service:WANEthernetLinkConfig:1"
 
 	svcIGDWANCommon = "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1"
 	svcIGD2WANIP    = "urn:schemas-upnp-org:service:WANIPConnection:2"
@@ -95,25 +101,46 @@ func (c *Client) GetByteCounters(ctx context.Context) (ByteCounters, error) {
 
 // WANInfo holds active WAN connection metadata, addressing, DDNS, and MyFRITZ status.
 type WANInfo struct {
-	Status              string
-	ConnectionType      string
-	Provider            string
-	UptimeSeconds       int64
-	IPv4                string
-	Gateway             string
-	DNSIPv4             []string
-	IPv6                string
-	IPv6Prefix          string
-	DNSIPv6             []string
-	IPv6FirewallEnabled *bool
-	DDNSEnabled         bool
-	DDNSProvider        string
-	DDNSDomain          string
-	DDNSStatus          string
-	MyFritzEnabled      bool
-	MyFritzState        string
-	PortMappings        []PortMapping
-	SourceService       string
+	Status                    string
+	ConnectionType            string
+	AccessType                string
+	PhysicalLinkStatus        string
+	LastConnectionError       string
+	NATEnabled                *bool
+	DSLiteActive              *bool
+	Provider                  string
+	UptimeSeconds             int64
+	IPv4                      string
+	Gateway                   string
+	DNSIPv4                   []string
+	IPv6                      string
+	IPv6Status                string
+	IPv6UptimeSeconds         int64
+	IPv6Prefix                string
+	DNSIPv6                   []string
+	IPv6FirewallEnabled       *bool
+	IPv6InboundPinholeAllowed *bool
+	DDNSEnabled               bool
+	DDNSProvider              string
+	DDNSDomain                string
+	DDNSStatus                string
+	DDNSStatusIPv4            string
+	DDNSStatusIPv6            string
+	DDNSMode                  string
+	RemoteAccessEnabled       *bool
+	RemoteAccessPort          int
+	LetsEncryptEnabled        *bool
+	LetsEncryptState          string
+	MyFritzEnabled            bool
+	MyFritzState              string
+	MyFritzDynDNSName         string
+	MyFritzRegistered         bool
+	FallbackMode              string
+	FallbackActive            bool
+	FallbackPrimary           string
+	FallbackSecondary         string
+	PortMappings              []PortMapping
+	SourceService             string
 }
 
 // PortMapping represents a read-only IPv4 port forwarding entry.
@@ -172,12 +199,38 @@ func classifyDNS(raw string, dns4, dns6 *[]string) {
 	}
 }
 
+func boolPtrFromField(fields map[string]string, keys ...string) *bool {
+	for _, k := range keys {
+		if v := strings.TrimSpace(fields[k]); v != "" {
+			b := parseBool(v)
+			return &b
+		}
+	}
+	return nil
+}
+
 func (c *Client) callIGD2WANIP(ctx context.Context, action string) (map[string]string, error) {
-	fields, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn1", svcIGD2WANIP, action)
+	fields, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn2", svcIGD2WANIP, action)
 	if err == nil {
 		return fields, nil
 	}
-	return c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn2", svcIGD2WANIP, action)
+	return c.IGD.Call(ctx, "/igd2upnp/control/WANIPConn1", svcIGD2WANIP, action)
+}
+
+func (c *Client) callIGDWANCommon(ctx context.Context, action string) (map[string]string, error) {
+	fields, err := c.IGD.Call(ctx, "/igd2upnp/control/WANCommonIFC1", svcIGDWANCommon, action)
+	if err == nil {
+		return fields, nil
+	}
+	return c.IGD.Call(ctx, "/igdupnp/control/WANCommonIFC1", svcIGDWANCommon, action)
+}
+
+func (c *Client) callUserUI(ctx context.Context, action string) (map[string]string, error) {
+	fields, err := c.TR064.Call(ctx, "/upnp/control/userif", svcUserUI, action)
+	if err == nil {
+		return fields, nil
+	}
+	return c.TR064.Call(ctx, "/upnp/control/userinterface", svcUserUI, action)
 }
 
 // GetWANInfo fetches WAN connection info, preferring WANPPPConnection:1 when Connected
@@ -209,6 +262,10 @@ func (c *Client) GetWANInfo(ctx context.Context) (*WANInfo, error) {
 	info.SourceService = svc
 	info.Status = fields["NewConnectionStatus"]
 	info.ConnectionType = fields["NewConnectionType"]
+	info.LastConnectionError = strings.TrimSpace(fields["NewLastConnectionError"])
+	info.NATEnabled = boolPtrFromField(fields, "NewNATEnabled")
+	info.IPv6Status = strings.TrimSpace(fields["NewX_AVM-DE_IPv6ConnectionStatus"])
+	info.IPv6UptimeSeconds = parseInt64(fields["NewX_AVM-DE_IPv6Uptime"])
 	info.UptimeSeconds = parseInt64(fields["NewUptime"])
 	if addr, ok := parseNonZeroAddr(fields["NewExternalIPAddress"]); ok {
 		if addr.Is4() {
@@ -228,8 +285,26 @@ func (c *Client) GetWANInfo(ctx context.Context) (*WANInfo, error) {
 	if prov, err := c.TR064.Call(ctx, "/upnp/control/wancommonifconfig1", svcWANCommon, "X_AVM-DE_GetActiveProvider"); err == nil {
 		info.Provider = strings.TrimSpace(prov["NewX_AVM-DE_Provider"])
 	}
+	if clp, err := c.TR064.Call(ctx, "/upnp/control/wancommonifconfig1", svcWANCommon, "GetCommonLinkProperties"); err == nil {
+		info.AccessType = strings.TrimSpace(clp["NewWANAccessType"])
+		info.PhysicalLinkStatus = strings.TrimSpace(clp["NewPhysicalLinkStatus"])
+	}
+	if fb, err := c.TR064.Call(ctx, "/upnp/control/wancommonifconfig1", svcWANCommon, "X_AVM-DE_GetFallbackProtectionInfo"); err == nil {
+		info.FallbackMode = strings.TrimSpace(fb["NewX_AVM-DE_FallbackMode"])
+		info.FallbackActive = parseBool(fb["NewX_AVM-DE_FallbackActive"])
+		info.FallbackPrimary = strings.TrimSpace(fb["NewX_AVM-DE_PrimaryAccess"])
+		info.FallbackSecondary = strings.TrimSpace(fb["NewX_AVM-DE_SecondaryAccess"])
+	}
 
-	// Best-effort IGD2 IPv6 / DNS / firewall status (preferring WANIPConn1 with WANIPConn2 fallback).
+	// Best-effort IGD2 IPv4 fallback (DS-Lite/PCP), IPv6 / DNS / firewall status
+	// (preferring WANIPConn2 with WANIPConn1 fallback).
+	if info.IPv4 == "" {
+		if ext, err := c.callIGD2WANIP(ctx, "GetExternalIPAddress"); err == nil {
+			if addr, ok := parseNonZeroAddr(ext["NewExternalIPAddress"]); ok && addr.Is4() {
+				info.IPv4 = addr.String()
+			}
+		}
+	}
 	if v6, err := c.callIGD2WANIP(ctx, "X_AVM_DE_GetExternalIPv6Address"); err == nil {
 		if addr, ok := parseNonZeroAddr(v6["NewExternalIPv6Address"]); ok && addr.Is6() {
 			info.IPv6 = addr.String()
@@ -271,10 +346,16 @@ func (c *Client) GetWANInfo(ctx context.Context) (*WANInfo, error) {
 		}
 	}
 	if len(info.DNSIPv4) == 0 {
-		if addon, err := c.TR064.Call(ctx, "/upnp/control/wancommonifconfig1", svcWANCommon, "X_AVM-DE_GetAddonInfos"); err == nil {
+		if addon, err := c.callIGDWANCommon(ctx, "GetAddonInfos"); err == nil {
 			classifyDNS(addon["NewDNSServer1"], &info.DNSIPv4, &info.DNSIPv6)
 			classifyDNS(addon["NewDNSServer2"], &info.DNSIPv4, &info.DNSIPv6)
+			if info.AccessType == "" {
+				info.AccessType = strings.TrimSpace(addon["NewX_AVM_DE_WANAccessType"])
+			}
 		}
+	}
+	if ds, err := c.callIGDWANCommon(ctx, "X_AVM_DE_GetDsliteStatus"); err == nil {
+		info.DSLiteActive = boolPtrFromField(ds, "NewX_AVM_DE_DsliteStatus")
 	}
 	if info.DNSIPv4 == nil {
 		info.DNSIPv4 = []string{}
@@ -283,22 +364,33 @@ func (c *Client) GetWANInfo(ctx context.Context) (*WANInfo, error) {
 		info.DNSIPv6 = []string{}
 	}
 	if fw, err := c.IGD.Call(ctx, "/igd2upnp/control/WANIPv6Firewall1", svcIGD2IPv6FW, "GetFirewallStatus"); err == nil {
-		enabled := parseBool(fw["NewFirewallEnabled"])
-		info.IPv6FirewallEnabled = &enabled
+		info.IPv6FirewallEnabled = boolPtrFromField(fw, "FirewallEnabled", "NewFirewallEnabled")
+		info.IPv6InboundPinholeAllowed = boolPtrFromField(fw, "InboundPinholeAllowed", "NewInboundPinholeAllowed")
 	}
 
 	if ddns, err := c.TR064.Call(ctx, "/upnp/control/x_remote", svcRemoteAccess, "GetDDNSInfo"); err == nil {
 		info.DDNSEnabled = parseBool(ddns["NewEnabled"])
 		info.DDNSProvider = strings.TrimSpace(ddns["NewProviderName"])
 		info.DDNSDomain = strings.TrimSpace(ddns["NewDomain"])
-		info.DDNSStatus = strings.TrimSpace(ddns["NewStatusIPv4"])
+		info.DDNSStatusIPv4 = strings.TrimSpace(ddns["NewStatusIPv4"])
+		info.DDNSStatusIPv6 = strings.TrimSpace(ddns["NewStatusIPv6"])
+		info.DDNSMode = strings.TrimSpace(ddns["NewMode"])
+		info.DDNSStatus = info.DDNSStatusIPv4
 		if info.DDNSStatus == "" {
-			info.DDNSStatus = strings.TrimSpace(ddns["NewStatusIPv6"])
+			info.DDNSStatus = info.DDNSStatusIPv6
 		}
+	}
+	if ra, err := c.TR064.Call(ctx, "/upnp/control/x_remote", svcRemoteAccess, "GetInfo"); err == nil {
+		info.RemoteAccessEnabled = boolPtrFromField(ra, "NewEnabled")
+		info.RemoteAccessPort = parseInt(ra["NewPort"])
+		info.LetsEncryptEnabled = boolPtrFromField(ra, "NewLetsEncryptEnabled")
+		info.LetsEncryptState = strings.TrimSpace(ra["NewLetsEncryptState"])
 	}
 	if mf, err := c.TR064.Call(ctx, "/upnp/control/x_myfritz", svcMyFritz, "GetInfo"); err == nil {
 		info.MyFritzEnabled = parseBool(mf["NewEnabled"])
 		info.MyFritzState = strings.TrimSpace(mf["NewState"])
+		info.MyFritzDynDNSName = strings.TrimSpace(mf["NewDynDNSName"])
+		info.MyFritzRegistered = parseBool(mf["NewDeviceRegistered"])
 	}
 
 	if countFields, err := c.TR064.Call(ctx, ctrl, svc, "GetPortMappingNumberOfEntries"); err == nil {
@@ -344,6 +436,15 @@ func (c *Client) GetDSLMetrics(ctx context.Context) (DSLInfo, error) {
 		if info.CurrentProfile == "" {
 			info.CurrentProfile = extInfo.CurrentProfile
 		}
+		if info.DataPath == "" {
+			info.DataPath = extInfo.DataPath
+		}
+		if info.ATURVendor == "" {
+			info.ATURVendor = extInfo.ATURVendor
+		}
+		if info.ATURCountry == "" {
+			info.ATURCountry = extInfo.ATURCountry
+		}
 		if info.SNRDownDB == 0 {
 			info.SNRDownDB = extInfo.SNRDownDB
 		}
@@ -381,6 +482,15 @@ func (c *Client) GetDSLMetrics(ctx context.Context) (DSLInfo, error) {
 		info.ATUCHECErrors = st.ATUCHECErrors
 		info.CRCErrors = st.CRCErrors
 		info.ATUCCRCErrors = st.ATUCCRCErrors
+	}
+
+	if diag, err := c.TR064.Call(ctx, "/upnp/control/wandslifconfig1", svcWANDSL, "X_AVM-DE_GetDSLDiagnoseInfo"); err == nil {
+		info.DiagnoseState = strings.TrimSpace(diag["NewX_AVM-DE_DSLDiagnoseState"])
+		if rawDist := strings.TrimSpace(diag["NewX_AVM-DE_CableNokDistance"]); rawDist != "" {
+			if dist, err := strconv.Atoi(rawDist); err == nil && dist >= 0 {
+				info.CableNokDistance = &dist
+			}
+		}
 	}
 	return info, nil
 }
@@ -421,24 +531,30 @@ func (c *Client) GetMeshList(ctx context.Context) (*MeshList, error) {
 
 // WLANRadio represents a single WLAN radio (2.4 / 5 / 6 GHz / Guest).
 type WLANRadio struct {
-	ID           int          `json:"id"`
-	Band         string       `json:"band"`
-	Enabled      bool         `json:"enabled"`
-	SSID         string       `json:"ssid"`
-	BSSID        string       `json:"bssid"`
-	Channel      int          `json:"channel"`
-	AutoChannel  bool         `json:"auto_channel"`
-	Standard     string       `json:"standard"`
-	Security     string       `json:"security"`
-	WidthMHz     *int         `json:"width_mhz"`
-	NightControl bool         `json:"night_control"`
-	TXPackets    int64        `json:"tx_packets"`
-	RXPackets    int64        `json:"rx_packets"`
-	TXErrors     *int64       `json:"tx_errors"`
-	RXErrors     *int64       `json:"rx_errors"`
-	ClientCount  int          `json:"client_count"`
-	IsGuest      bool         `json:"is_guest"`
-	Stations     []WLANDevice `json:"stations,omitempty"`
+	ID               int          `json:"id"`
+	Band             string       `json:"band"`
+	Enabled          bool         `json:"enabled"`
+	SSID             string       `json:"ssid"`
+	BSSID            string       `json:"bssid"`
+	Channel          int          `json:"channel"`
+	AutoChannel      bool         `json:"auto_channel"`
+	Standard         string       `json:"standard"`
+	Security         string       `json:"security"`
+	MaxBitRate       string       `json:"max_bit_rate,omitempty"`
+	MACFilterEnabled bool         `json:"mac_filter_enabled"`
+	UserIsolation    bool         `json:"user_isolation"`
+	WPSMode          string       `json:"wps_mode,omitempty"`
+	WPSStatus        string       `json:"wps_status,omitempty"`
+	IPTVOptimized    bool         `json:"iptv_optimized"`
+	WidthMHz         *int         `json:"width_mhz"`
+	NightControl     bool         `json:"night_control"`
+	TXPackets        int64        `json:"tx_packets"`
+	RXPackets        int64        `json:"rx_packets"`
+	TXErrors         *int64       `json:"tx_errors"`
+	RXErrors         *int64       `json:"rx_errors"`
+	ClientCount      int          `json:"client_count"`
+	IsGuest          bool         `json:"is_guest"`
+	Stations         []WLANDevice `json:"stations,omitempty"`
 }
 
 // GetWLANRadios probes WLANConfiguration:1..4 and returns all discovered radios and stations.
@@ -459,15 +575,21 @@ func (c *Client) GetWLANRadios(ctx context.Context) ([]WLANRadio, error) {
 			}
 			continue
 		}
+		rawBand := info["NewX_AVM-DE_FrequencyBand"]
+		if rawBand == "" {
+			rawBand = info["NewFrequencyBand"]
+		}
 		radio := WLANRadio{
-			ID:       i,
-			Band:     normalizeWLANBand(i, info["NewFrequencyBand"], info["NewChannel"]),
-			Enabled:  parseBool(info["NewEnable"]),
-			SSID:     strings.TrimSpace(info["NewSSID"]),
-			BSSID:    strings.ToUpper(strings.TrimSpace(info["NewBSSID"])),
-			Channel:  parseInt(info["NewChannel"]),
-			Standard: strings.TrimSpace(info["NewStandard"]),
-			Security: strings.TrimSpace(info["NewBeaconType"]),
+			ID:               i,
+			Band:             normalizeWLANBand(i, rawBand, info["NewChannel"]),
+			Enabled:          parseBool(info["NewEnable"]),
+			SSID:             strings.TrimSpace(info["NewSSID"]),
+			BSSID:            strings.ToUpper(strings.TrimSpace(info["NewBSSID"])),
+			Channel:          parseInt(info["NewChannel"]),
+			Standard:         strings.TrimSpace(info["NewStandard"]),
+			Security:         strings.TrimSpace(info["NewBeaconType"]),
+			MaxBitRate:       strings.TrimSpace(info["NewMaxBitRate"]),
+			MACFilterEnabled: parseBool(info["NewMACAddressControlEnabled"]),
 		}
 		if ch, err := c.TR064.Call(ctx, ctrl, svc, "GetChannelInfo"); err == nil {
 			radio.AutoChannel = parseBool(ch["NewX_AVM-DE_AutoChannelEnabled"])
@@ -484,12 +606,26 @@ func (c *Client) GetWLANRadios(ctx context.Context) ([]WLANRadio, error) {
 		}
 		if ext, err := c.TR064.Call(ctx, ctrl, svc, "X_AVM-DE_GetWLANExtInfo"); err == nil {
 			if radio.Security == "" {
-				radio.Security = strings.TrimSpace(ext["NewX_AVM-DE_EncryptionModes"])
+				sec := strings.TrimSpace(ext["NewX_AVM-DE_EncryptionMode"])
+				if sec == "" {
+					sec = strings.TrimSpace(ext["NewX_AVM-DE_EncryptionModes"])
+				}
+				radio.Security = sec
 			}
-			if strings.EqualFold(ext["NewX_AVM-DE_UserIsolation"], "1") ||
-				strings.EqualFold(strings.TrimSpace(ext["NewX_AVM-DE_APType"]), "guest") {
+			if fb := ext["NewX_AVM-DE_FrequencyBand"]; fb != "" {
+				radio.Band = normalizeWLANBand(i, fb, strconv.Itoa(radio.Channel))
+			}
+			radio.UserIsolation = parseBool(ext["NewX_AVM-DE_UserIsolation"])
+			if radio.UserIsolation || strings.EqualFold(strings.TrimSpace(ext["NewX_AVM-DE_APType"]), "guest") {
 				radio.IsGuest = true
 			}
+		}
+		if wps, err := c.TR064.Call(ctx, ctrl, svc, "X_AVM-DE_GetWPSInfo"); err == nil {
+			radio.WPSMode = strings.TrimSpace(wps["NewX_AVM-DE_WPSMode"])
+			radio.WPSStatus = strings.TrimSpace(wps["NewX_AVM-DE_WPSStatus"])
+		}
+		if iptv, err := c.TR064.Call(ctx, ctrl, svc, "X_AVM-DE_GetIPTVOptimized"); err == nil {
+			radio.IPTVOptimized = parseBool(iptv["NewX_AVM-DE_IPTVoptimize"])
 		}
 		if nc, err := c.TR064.Call(ctx, ctrl, svc, "X_AVM-DE_GetNightControl"); err == nil {
 			radio.NightControl = parseBool(nc["NewNightControl"])
@@ -505,6 +641,16 @@ func (c *Client) GetWLANRadios(ctx context.Context) ([]WLANRadio, error) {
 							radio.Stations = stations
 							if radio.ClientCount == 0 {
 								radio.ClientCount = len(stations)
+							}
+							var maxWidth int
+							for _, st := range stations {
+								if st.ChannelWidth > maxWidth {
+									maxWidth = st.ChannelWidth
+								}
+							}
+							if maxWidth > 0 {
+								w := maxWidth
+								radio.WidthMHz = &w
 							}
 						}
 					}
@@ -558,32 +704,83 @@ func normalizeWLANBand(idx int, rawBand, rawChannel string) string {
 }
 
 // GetLANAndDHCP fetches Ethernet interface info/stats and DHCP server configuration.
+// Returns nil error if either Ethernet info or DHCP configuration succeeds.
 func (c *Client) GetLANAndDHCP(ctx context.Context) (ethInfo map[string]string, ethStats map[string]string, dhcp map[string]string, err error) {
-	ethInfo, err = c.TR064.Call(ctx, "/upnp/control/lanethernetifconfig", svcLANEthernet, "GetInfo")
-	if err != nil {
-		return nil, nil, nil, err
+	var ethErr error
+	ethInfo, ethErr = c.TR064.Call(ctx, "/upnp/control/lanethernetifcfg", svcLANEthernet, "GetInfo")
+	if ethErr != nil {
+		ethInfo, ethErr = c.TR064.Call(ctx, "/upnp/control/lanethernetifconfig", svcLANEthernet, "GetInfo")
 	}
-	ethStats, _ = c.TR064.Call(ctx, "/upnp/control/lanethernetifconfig", svcLANEthernet, "GetStatistics")
-	dhcp, _ = c.TR064.Call(ctx, "/upnp/control/lanhostconfigmgm", svcLANHostCfg, "GetInfo")
+	if ethErr == nil {
+		ethStats, err = c.TR064.Call(ctx, "/upnp/control/lanethernetifcfg", svcLANEthernet, "GetStatistics")
+		if err != nil {
+			ethStats, _ = c.TR064.Call(ctx, "/upnp/control/lanethernetifconfig", svcLANEthernet, "GetStatistics")
+		}
+	}
+	var dhcpErr error
+	dhcp, dhcpErr = c.TR064.Call(ctx, "/upnp/control/lanhostconfigmgm", svcLANHostCfg, "GetInfo")
+	if ethInfo == nil && dhcp == nil {
+		if ethErr != nil {
+			return nil, nil, nil, ethErr
+		}
+		return nil, nil, nil, dhcpErr
+	}
 	return ethInfo, ethStats, dhcp, nil
 }
 
-// DeviceSnapshot holds router metadata, firmware status, time/NTP, and USB/NAS status.
-type DeviceSnapshot struct {
-	Model           string `json:"model"`
-	HardwareRev     string `json:"hardware_rev"`
-	FritzOS         string `json:"fritz_os"`
-	UpdateAvailable bool   `json:"update_available"`
-	UptimeSeconds   int64  `json:"uptime_seconds"`
-	LocalTime       string `json:"local_time"`
-	Timezone        string `json:"timezone"`
-	NTPServer       string `json:"ntp_server"`
-	NASEnabled      bool   `json:"nas_enabled"`
-	FTPEnabled      bool   `json:"ftp_enabled"`
-	SMBEnabled      bool   `json:"smb_enabled"`
+// RouterServicesSnapshot holds read-only service toggles without credentials or private URLs.
+type RouterServicesSnapshot struct {
+	UPnPEnabled          *bool  `json:"upnp_enabled"`
+	UPnPMediaServer      *bool  `json:"upnp_media_server"`
+	WebDAVEnabled        *bool  `json:"webdav_enabled"`
+	WebDAVMountpoint     string `json:"webdav_mountpoint"`
+	TwoFactorEnabled     *bool  `json:"two_factor_enabled"`
+	RemoteAccessEnabled  *bool  `json:"remote_access_enabled"`
+	LetsEncryptEnabled   *bool  `json:"lets_encrypt_enabled"`
+	LetsEncryptState     string `json:"lets_encrypt_state"`
+	TR069UpgradesManaged *bool  `json:"tr069_upgrades_managed"`
+	TR069PeriodicInform  *bool  `json:"tr069_periodic_inform"`
 }
 
-// GetDeviceSnapshot fetches DeviceInfo, UserInterface, Time, and Storage info.
+// HomeplugDevice represents a paired Powerline adapter from X_AVM-DE_Homeplug:1.
+type HomeplugDevice struct {
+	MAC             string `json:"mac"`
+	Active          bool   `json:"active"`
+	Name            string `json:"name"`
+	Model           string `json:"model"`
+	UpdateAvailable bool   `json:"update_available"`
+}
+
+// DeviceSnapshot holds router metadata, firmware status, time/NTP, USB/NAS, services, and Powerline status.
+type DeviceSnapshot struct {
+	Model               string                 `json:"model"`
+	Manufacturer        string                 `json:"manufacturer,omitempty"`
+	HardwareRev         string                 `json:"hardware_rev"`
+	FritzOS             string                 `json:"fritz_os"`
+	UpdateAvailable     bool                   `json:"update_available"`
+	AvailableVersion    string                 `json:"available_version,omitempty"`
+	UpdateState         string                 `json:"update_state,omitempty"`
+	AutoUpdateMode      string                 `json:"auto_update_mode,omitempty"`
+	BuildType           string                 `json:"build_type,omitempty"`
+	LastFWVersion       string                 `json:"last_fw_version,omitempty"`
+	UptimeSeconds       int64                  `json:"uptime_seconds"`
+	LocalTime           string                 `json:"local_time"`
+	Timezone            string                 `json:"timezone"`
+	NTPServer           string                 `json:"ntp_server"`
+	NTPServer2          string                 `json:"ntp_server_2,omitempty"`
+	DaylightSavingsUsed bool                   `json:"daylight_savings_used"`
+	NASEnabled          bool                   `json:"nas_enabled"`
+	FTPEnabled          bool                   `json:"ftp_enabled"`
+	FTPStatus           string                 `json:"ftp_status,omitempty"`
+	SMBEnabled          bool                   `json:"smb_enabled"`
+	FTPWANEnabled       bool                   `json:"ftp_wan_enabled"`
+	FTPWANSSLOnly       bool                   `json:"ftp_wan_ssl_only"`
+	FTPWANPort          int                    `json:"ftp_wan_port,omitempty"`
+	Services            RouterServicesSnapshot `json:"services,omitempty"`
+	HomeplugDevices     []HomeplugDevice       `json:"homeplug_devices,omitempty"`
+}
+
+// GetDeviceSnapshot fetches DeviceInfo, UserInterface, Time, Storage, Services, and Homeplug info.
 func (c *Client) GetDeviceSnapshot(ctx context.Context) (*DeviceSnapshot, string, error) {
 	dev, err := c.TR064.Call(ctx, "/upnp/control/deviceinfo", svcDeviceInfo, "GetInfo")
 	if err != nil {
@@ -591,6 +788,7 @@ func (c *Client) GetDeviceSnapshot(ctx context.Context) (*DeviceSnapshot, string
 	}
 	snap := &DeviceSnapshot{
 		Model:         strings.TrimSpace(dev["NewModelName"]),
+		Manufacturer:  strings.TrimSpace(dev["NewManufacturerName"]),
 		HardwareRev:   strings.TrimSpace(dev["NewHardwareVersion"]),
 		FritzOS:       cleanFritzOS(dev["NewSoftwareVersion"]),
 		UptimeSeconds: parseInt64(dev["NewUpTime"]),
@@ -601,8 +799,15 @@ func (c *Client) GetDeviceSnapshot(ctx context.Context) (*DeviceSnapshot, string
 			rawLog = logFields["NewDeviceLog"]
 		}
 	}
-	if ui, err := c.TR064.Call(ctx, "/upnp/control/userinterface", svcUserUI, "GetInfo"); err == nil {
+	if ui, err := c.callUserUI(ctx, "GetInfo"); err == nil {
 		snap.UpdateAvailable = parseBool(ui["NewUpgradeAvailable"])
+		snap.AvailableVersion = strings.TrimSpace(ui["NewX_AVM-DE_Version"])
+		snap.UpdateState = strings.TrimSpace(ui["NewX_AVM-DE_UpdateState"])
+		snap.BuildType = strings.TrimSpace(ui["NewX_AVM-DE_BuildType"])
+	}
+	if uiExt, err := c.callUserUI(ctx, "X_AVM-DE_GetInfo"); err == nil {
+		snap.AutoUpdateMode = strings.TrimSpace(uiExt["NewX_AVM-DE_AutoUpdateMode"])
+		snap.LastFWVersion = strings.TrimSpace(uiExt["NewX_AVM-DE_LastFwVersion"])
 	}
 	if ti, err := c.TR064.Call(ctx, "/upnp/control/time", svcTime, "GetInfo"); err == nil {
 		snap.LocalTime = strings.TrimSpace(ti["NewCurrentLocalTime"])
@@ -611,11 +816,59 @@ func (c *Client) GetDeviceSnapshot(ctx context.Context) (*DeviceSnapshot, string
 			snap.Timezone = strings.TrimSpace(ti["NewLocalTimeZone"])
 		}
 		snap.NTPServer = strings.TrimSpace(ti["NewNTPServer1"])
+		snap.NTPServer2 = strings.TrimSpace(ti["NewNTPServer2"])
+		snap.DaylightSavingsUsed = parseBool(ti["NewDaylightSavingsUsed"])
 	}
 	if st, err := c.TR064.Call(ctx, "/upnp/control/x_storage", svcStorage, "GetInfo"); err == nil {
 		snap.FTPEnabled = parseBool(st["NewFTPEnable"])
+		snap.FTPStatus = strings.TrimSpace(st["NewFTPStatus"])
 		snap.SMBEnabled = parseBool(st["NewSMBEnable"])
+		snap.FTPWANEnabled = parseBool(st["NewFTPWANEnable"])
+		snap.FTPWANSSLOnly = parseBool(st["NewFTPWANSSLOnly"])
+		snap.FTPWANPort = parseInt(st["NewFTPWANPort"])
 		snap.NASEnabled = snap.FTPEnabled || snap.SMBEnabled
+	}
+	if upnp, err := c.TR064.Call(ctx, "/upnp/control/x_upnp", svcUPnP, "GetInfo"); err == nil {
+		snap.Services.UPnPEnabled = boolPtrFromField(upnp, "NewEnable")
+		snap.Services.UPnPMediaServer = boolPtrFromField(upnp, "NewUPnPMediaServer")
+	}
+	if webdav, err := c.TR064.Call(ctx, "/upnp/control/x_webdav", svcWebDAV, "GetInfo"); err == nil {
+		snap.Services.WebDAVEnabled = boolPtrFromField(webdav, "NewEnable")
+		snap.Services.WebDAVMountpoint = strings.TrimSpace(webdav["NewMountpointName"])
+	}
+	if auth, err := c.TR064.Call(ctx, "/upnp/control/x_auth", svcAuth, "GetInfo"); err == nil {
+		snap.Services.TwoFactorEnabled = boolPtrFromField(auth, "NewEnabled")
+	}
+	if ra, err := c.TR064.Call(ctx, "/upnp/control/x_remote", svcRemoteAccess, "GetInfo"); err == nil {
+		snap.Services.RemoteAccessEnabled = boolPtrFromField(ra, "NewEnabled")
+		snap.Services.LetsEncryptEnabled = boolPtrFromField(ra, "NewLetsEncryptEnabled")
+		snap.Services.LetsEncryptState = strings.TrimSpace(ra["NewLetsEncryptState"])
+	}
+	if mgmt, err := c.TR064.Call(ctx, "/upnp/control/mgmsrv", svcMgmtServer, "GetInfo"); err == nil {
+		snap.Services.TR069UpgradesManaged = boolPtrFromField(mgmt, "NewUpgradesManaged")
+		snap.Services.TR069PeriodicInform = boolPtrFromField(mgmt, "NewPeriodicInformEnable")
+	}
+	if hpCount, err := c.TR064.Call(ctx, "/upnp/control/x_homeplug", svcHomeplug, "GetNumberOfDeviceEntries"); err == nil {
+		n := parseInt(hpCount["NewNumberOfEntries"])
+		if n > 32 {
+			n = 32
+		}
+		devs := make([]HomeplugDevice, 0, n)
+		for i := 0; i < n; i++ {
+			entry, err := c.TR064.Call(ctx, "/upnp/control/x_homeplug", svcHomeplug, "GetGenericDeviceEntry",
+				SOAPArg{Name: "NewIndex", Value: strconv.Itoa(i)})
+			if err != nil {
+				break
+			}
+			devs = append(devs, HomeplugDevice{
+				MAC:             NormalizeMAC(entry["NewMACAddress"]),
+				Active:          parseBool(entry["NewActive"]),
+				Name:            strings.TrimSpace(entry["NewDeviceName"]),
+				Model:           strings.TrimSpace(entry["NewModel"]),
+				UpdateAvailable: parseBool(entry["NewUpdateAvailable"]),
+			})
+		}
+		snap.HomeplugDevices = devs
 	}
 	return snap, rawLog, nil
 }
@@ -636,19 +889,22 @@ func cleanFritzOS(raw string) string {
 
 // DECTHandset represents a paired DECT handset.
 type DECTHandset struct {
-	ID     int    `json:"id"`
-	Name   string `json:"name"`
-	Model  string `json:"model"`
-	Status string `json:"status"`
+	ID              int    `json:"id"`
+	Name            string `json:"name"`
+	Model           string `json:"model"`
+	Status          string `json:"status"`
+	UpdateAvailable bool   `json:"update_available"`
 }
 
-// TelephonySnapshot holds numbers, DECT handsets, TAM, and call history.
+// TelephonySnapshot holds numbers, DECT handsets, VoIP clients, deflections, TAM, and call history.
 type TelephonySnapshot struct {
-	Available    bool          `json:"available"`
-	Numbers      []VoIPNumber  `json:"numbers"`
-	DECTHandsets []DECTHandset `json:"dect_handsets"`
-	TAM          []TAMEntry    `json:"tam"`
-	Calls        []CallEntry   `json:"calls"`
+	Available    bool             `json:"available"`
+	Numbers      []VoIPNumber     `json:"numbers"`
+	DECTHandsets []DECTHandset    `json:"dect_handsets"`
+	Clients      []VoIPClient     `json:"clients"`
+	Deflections  []CallDeflection `json:"deflections"`
+	TAM          []TAMEntry       `json:"tam"`
+	Calls        []CallEntry      `json:"calls"`
 }
 
 // ResolveRouterLocation determines the timezone location for parsing router-local timestamps.
@@ -682,6 +938,8 @@ func (c *Client) GetTelephonyWithLocalTime(ctx context.Context, localTime string
 	snap := &TelephonySnapshot{
 		Numbers:      []VoIPNumber{},
 		DECTHandsets: []DECTHandset{},
+		Clients:      []VoIPClient{},
+		Deflections:  []CallDeflection{},
 		TAM:          []TAMEntry{},
 		Calls:        []CallEntry{},
 	}
@@ -717,11 +975,24 @@ func (c *Client) GetTelephonyWithLocalTime(ctx context.Context, localTime string
 				status = "connected"
 			}
 			snap.DECTHandsets = append(snap.DECTHandsets, DECTHandset{
-				ID:     parseInt(entry["NewID"]),
-				Name:   strings.TrimSpace(entry["NewName"]),
-				Model:  strings.TrimSpace(entry["NewModel"]),
-				Status: status,
+				ID:              parseInt(entry["NewID"]),
+				Name:            strings.TrimSpace(entry["NewName"]),
+				Model:           strings.TrimSpace(entry["NewModel"]),
+				Status:          status,
+				UpdateAvailable: parseBool(entry["NewUpdateAvailable"]),
 			})
+		}
+	}
+	if clFields, err := c.TR064.Call(ctx, "/upnp/control/x_voip", svcVoIP, "X_AVM-DE_GetClients"); err == nil {
+		if clients, err := ParseVoIPClientsXML(clFields["NewX_AVM-DE_ClientList"]); err == nil {
+			snap.Clients = clients
+			snap.Available = true
+		}
+	}
+	if defFields, err := c.TR064.Call(ctx, "/upnp/control/x_contact", svcOnTel, "GetDeflections"); err == nil {
+		if defs, err := ParseDeflectionsXML(defFields["NewDeflectionList"]); err == nil {
+			snap.Deflections = defs
+			snap.Available = true
 		}
 	}
 	if tamFields, err := c.TR064.Call(ctx, "/upnp/control/x_tam", svcTAM, "GetList"); err == nil {

@@ -100,24 +100,45 @@ func (c *Collector) pollMedium(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	snap := WANSnapshot{
-		Status:              wan.Status,
-		ConnectionType:      wan.ConnectionType,
-		Provider:            wan.Provider,
-		UptimeSeconds:       wan.UptimeSeconds,
-		IPv4:                wan.IPv4,
-		Gateway:             wan.Gateway,
-		DNSIPv4:             wan.DNSIPv4,
-		IPv6:                wan.IPv6,
-		IPv6Prefix:          wan.IPv6Prefix,
-		DNSIPv6:             wan.DNSIPv6,
-		IPv6FirewallEnabled: wan.IPv6FirewallEnabled,
-		DDNSEnabled:         wan.DDNSEnabled,
-		DDNSProvider:        wan.DDNSProvider,
-		DDNSDomain:          wan.DDNSDomain,
-		DDNSStatus:          wan.DDNSStatus,
-		MyFritzEnabled:      wan.MyFritzEnabled,
-		MyFritzState:        wan.MyFritzState,
-		PortMappings:        wan.PortMappings,
+		Status:                    wan.Status,
+		ConnectionType:            wan.ConnectionType,
+		AccessType:                wan.AccessType,
+		PhysicalLinkStatus:        wan.PhysicalLinkStatus,
+		LastConnectionError:       wan.LastConnectionError,
+		NATEnabled:                wan.NATEnabled,
+		DSLiteActive:              wan.DSLiteActive,
+		Provider:                  wan.Provider,
+		UptimeSeconds:             wan.UptimeSeconds,
+		IPv4:                      wan.IPv4,
+		Gateway:                   wan.Gateway,
+		DNSIPv4:                   wan.DNSIPv4,
+		IPv6:                      wan.IPv6,
+		IPv6Status:                wan.IPv6Status,
+		IPv6UptimeSeconds:         wan.IPv6UptimeSeconds,
+		IPv6Prefix:                wan.IPv6Prefix,
+		DNSIPv6:                   wan.DNSIPv6,
+		IPv6FirewallEnabled:       wan.IPv6FirewallEnabled,
+		IPv6InboundPinholeAllowed: wan.IPv6InboundPinholeAllowed,
+		DDNSEnabled:               wan.DDNSEnabled,
+		DDNSProvider:              wan.DDNSProvider,
+		DDNSDomain:                wan.DDNSDomain,
+		DDNSStatus:                wan.DDNSStatus,
+		DDNSStatusIPv4:            wan.DDNSStatusIPv4,
+		DDNSStatusIPv6:            wan.DDNSStatusIPv6,
+		DDNSMode:                  wan.DDNSMode,
+		RemoteAccessEnabled:       wan.RemoteAccessEnabled,
+		RemoteAccessPort:          wan.RemoteAccessPort,
+		LetsEncryptEnabled:        wan.LetsEncryptEnabled,
+		LetsEncryptState:          wan.LetsEncryptState,
+		MyFritzEnabled:            wan.MyFritzEnabled,
+		MyFritzState:              wan.MyFritzState,
+		MyFritzDynDNSName:         wan.MyFritzDynDNSName,
+		MyFritzRegistered:         wan.MyFritzRegistered,
+		FallbackMode:              wan.FallbackMode,
+		FallbackActive:            wan.FallbackActive,
+		FallbackPrimary:           wan.FallbackPrimary,
+		FallbackSecondary:         wan.FallbackSecondary,
+		PortMappings:              wan.PortMappings,
 	}
 	if snap.DNSIPv4 == nil {
 		snap.DNSIPv4 = []string{}
@@ -174,6 +195,16 @@ func (c *Collector) pollMedium(ctx context.Context) (bool, error) {
 				dslMeta["crc_up"] = dsl.ATUCCRCErrors
 				dslMeta["fec_up"] = dsl.ATUCFECErrors
 				dslMeta["hec_up"] = dsl.ATUCHECErrors
+				dslMeta["status"] = dsl.Status
+				dslMeta["modulation"] = dsl.ModulationType
+				dslMeta["profile"] = dsl.CurrentProfile
+				dslMeta["data_path"] = dsl.DataPath
+				dslMeta["power_down_dbm"] = dsl.PowerDownDBM
+				dslMeta["power_up_dbm"] = dsl.PowerUpDBM
+				dslMeta["atur_vendor"] = dsl.ATURVendor
+				dslMeta["atur_country"] = dsl.ATURCountry
+				dslMeta["diagnose_state"] = dsl.DiagnoseState
+				dslMeta["cable_nok_distance"] = dsl.CableNokDistance
 			}
 			raw, _ := json.Marshal(dslMeta)
 			if err := c.store.SaveSnapshot(ctx, "dsl", raw, now); err != nil {
@@ -369,16 +400,21 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 		}
 		iface := normalizeInterface(h.InterfaceType)
 		eh := EnrichedHost{
-			MAC:       h.MACAddress,
-			Name:      name,
-			IP:        h.IPAddress,
-			Active:    h.Active,
-			Interface: iface,
-			SpeedMbps: h.Speed,
-			Guest:     h.Guest,
-			VPN:       h.VPN,
-			FirstSeen: firstSeen,
-			LastSeen:  lastSeen,
+			MAC:                h.MACAddress,
+			Name:               name,
+			IP:                 h.IPAddress,
+			AddressSource:      h.AddressSource,
+			LeaseTimeRemaining: h.LeaseTimeRemaining,
+			Active:             h.Active,
+			Interface:          iface,
+			Port:               h.Port,
+			SpeedMbps:          h.Speed,
+			Guest:              h.Guest,
+			VPN:                h.VPN,
+			UpdateAvailable:    h.UpdateAvailable,
+			WANBlocked:         h.Disallow,
+			FirstSeen:          firstSeen,
+			LastSeen:           lastSeen,
 		}
 		if meta, ok := wlanByMAC[h.MACAddress]; ok {
 			eh.Band = meta.band
@@ -452,6 +488,10 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 				d := signalPercentToDBM(st.SignalStrength)
 				sigDBM = &d
 			}
+			rxMbps := st.SpeedRX
+			if rxMbps <= 0 {
+				rxMbps = st.Speed
+			}
 			stations = append(stations, StationSnapshot{
 				MAC:           st.MACAddress,
 				Name:          name,
@@ -459,8 +499,9 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 				Band:          bandLabel,
 				SignalPercent: st.SignalStrength,
 				SignalDBM:     sigDBM,
-				RXMbps:        st.Speed,
+				RXMbps:        rxMbps,
 				TXMbps:        st.Speed,
+				ChannelWidth:  st.ChannelWidth,
 			})
 		}
 	}
@@ -521,7 +562,10 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 	// Best-effort LAN Ethernet and DHCP stats.
 	if ethInfo, ethStats, dhcp, err := c.client.GetLANAndDHCP(ctx); err == nil {
 		ld := LANDHCPSnapshot{
-			Ports: []LANPort{{
+			Ports: []LANPort{},
+		}
+		if len(ethInfo) > 0 {
+			ld.Ports = []LANPort{{
 				Index:      1,
 				Name:       "LAN",
 				Enabled:    strings.EqualFold(ethInfo["NewEnable"], "1") || strings.EqualFold(ethInfo["NewEnable"], "true"),
@@ -529,14 +573,18 @@ func (c *Collector) pollSlow(ctx context.Context) (bool, error) {
 				MaxBitRate: int(parseInt64Safe(ethInfo["NewMaxBitRate"])),
 				DuplexMode: ethInfo["NewDuplexMode"],
 				MAC:        ethInfo["NewMACAddress"],
-			}},
+			}}
 		}
 		if ethStats != nil {
 			ld.BytesRX = parseInt64Safe(ethStats["NewBytesReceived"])
 			ld.BytesTX = parseInt64Safe(ethStats["NewBytesSent"])
+			ld.PacketsRX = parseInt64Safe(ethStats["NewPacketsReceived"])
+			ld.PacketsTX = parseInt64Safe(ethStats["NewPacketsSent"])
 		}
 		if dhcp != nil {
 			ld.DHCPEnable = strings.EqualFold(dhcp["NewDHCPServerEnable"], "1") || strings.EqualFold(dhcp["NewDHCPServerEnable"], "true")
+			ld.DHCPRelay = strings.EqualFold(dhcp["NewDHCPRelay"], "1") || strings.EqualFold(dhcp["NewDHCPRelay"], "true")
+			ld.DNSServers = strings.TrimSpace(dhcp["NewDNSServers"])
 			ld.MinIP = dhcp["NewMinAddress"]
 			ld.MaxIP = dhcp["NewMaxAddress"]
 			ld.SubnetMask = dhcp["NewSubnetMask"]
